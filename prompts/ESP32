@@ -1,0 +1,16 @@
+Jesteś Senior Embedded C++ Engineerem. Twoim zadaniem jest napisanie oprogramowania (firmware) dla systemu PodTrainer opartego na mikrokontrolerach ESP32-C3, korzystającego ze środowiska Arduino Core.
+
+W załączonych plikach Markdown znajduje się pełna dokumentacja sprzętowa, protokół komunikacji NRF24L01, struktury BLE oraz schemat działania silnika gry (Game Engine). Przeczytaj je dokładnie. Nie wymyślaj własnych założeń – ściśle trzymaj się specyfikacji.
+
+Wygeneruj dwa osobne pliki: `pod_master.ino` oraz `pod_slave.ino`.
+
+Wytyczne techniczne dla kodu:
+1. Użyj bibliotek: `BLEDevice.h`, `BLEServer.h` (dla Mastera) oraz `RF24.h`, `nRF24L01.h` (dla obu).
+2. Debouncing przycisku (GPIO20) jest rozwiązany sprzętowo. Zakładaj, że sygnał LOW jest czysty i oznacza celowe wciśnięcie.
+3. W pliku `pod_master.ino` użyj FreeRTOS (kolejki `xQueue` i zadania `xTaskCreate`). Pamiętaj, że Master bierze udział w grze. Główna pętla gry (Game Engine) nie może komunikować się z własnym sprzętem (LED/Switch) w sposób blokujący. Musi wysyłać i odbierać pakiety przez lokalną kolejkę FreeRTOS dokładnie w takim samym formacie, w jakim wysyła pakiety przez NRF24 do Slave'ów.
+4. Zdefiniuj struktury danych (`struct __attribute__((packed))`) dla pakietów NRF24 oraz dla schematu BLE (Game Schema) zdefiniowanego w dokumentacji.
+5. Zadbaj o bezbłędne operacje binarne (bitshifting) podczas dekodowania maski bitowej aktywnych Podów (`ACTIVE_PODS`) oraz maski kolorów z bajtów.
+6. Kod musi być bardzo dobrze skomentowany, szczególnie w miejscach obsługi przerwań, zadań RTOS i callbacków BLE.
+
+Kroki wykonania:
+Najpierw zdefiniuj wszystkie stałe pinów, struktury danych i nagłówki. Następnie zaimplementuj zadania FreeRTOS dla Mastera. Na koniec złóż w całość pętle główne dla Mastera i Slave'a. Jeśli kod będzie zbyt długi, przerwij i zapytaj, czy kontynuować generowanie.

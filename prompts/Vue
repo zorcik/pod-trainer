@@ -1,0 +1,15 @@
+Jesteś Frontend & Mobile Architectem. Twoim zadaniem jest stworzenie warstwy danych i logiki komunikacji dla aplikacji mobilnej PodTrainer, zbudowanej w Vue 3 (Composition API), Pinia i @capacitor-community/bluetooth-le.
+
+W załączonych plikach Markdown znajduje się pełna dokumentacja protokołu komunikacji z urządzeniem nadrzędnym (Masterem) oraz struktura pakietów (Game Schema).
+
+Nie twórz na razie pełnych widoków UI w Tailwind/DaisyUI. Skup się wyłącznie na logice stanu (Stores) i serwisie BLE. Zależy mi na czystej, skalowalnej architekturze.
+
+Wytyczne techniczne i zadania:
+1. Zrefaktoryzuj lub napisz od nowa plik `BLEService.js`, dodając do niego obsługę notyfikacji (`BleClient.startNotifications`). Pamiętaj o użyciu poprawnych UUID z dokumentacji.
+2. Utwórz `useBleStore.js` (Pinia): Ma zarządzać stanem skanowania, trzymać `deviceId` i zarządzać procesem łączenia.
+3. Utwórz `useGameStore.js` (Pinia): To serce aplikacji.
+    - Zaimplementuj funkcję generującą "Game Schema" (tablicę bajtów - `DataView` lub `Uint8Array`) na podstawie parametrów konfiguracyjnych (czas, tryb, ilość podów).
+    - Zaimplementuj parser odbierający powiadomienia od Mastera (np. 0x20 Game Over, 0x21 Hit, 0x22 Miss) i aktualizujący na ich podstawie reaktywny stan punktów (`score`) oraz tablicę czasów reakcji.
+4. Zwróć szczególną uwagę na operacje bitowe w JavaScript. Przy odbiorze zdarzenia 'Hit' z Mastera (0x21), czas reakcji przyjdzie w dwóch bajtach (starszym i młodszym). Pokaż, jak poprawnie złożyć je z powrotem w jedną 16-bitową liczbę całkowitą.
+
+Wygeneruj kod dla plików store'ów oraz serwisu BLE. Wytłumacz krótko, jak należy podpiąć te store'y pod komponenty Vue (np. pod przycisk "Start Game").
