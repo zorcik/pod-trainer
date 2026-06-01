@@ -1,33 +1,38 @@
-import { createRouter, createWebHistory } from "vue-router";
-import HomeView from "../views/HomeView.vue";
-import SettingsView from "../views/SettingsView.vue";
+import { createRouter, createWebHistory } from 'vue-router';
 
+/**
+ * PodTrainer — Router
+ *
+ * 4 trasy:
+ *   /           → DashboardView  (wybór gry)
+ *   /settings   → SetupView      (BLE + konfiguracja podów)
+ *   /play       → ActiveGameView (ekran aktywnej gry)
+ *   /results    → ResultsView    (podsumowanie po Game Over)
+ */
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
   routes: [
     {
-      path: "/",
-      name: "home",
-      component: HomeView
+      path: '/',
+      name: 'dashboard',
+      component: () => import('../views/DashboardView.vue'),
     },
     {
-      path: "/settings",
-      name: "settings",
-      component: SettingsView
+      path: '/settings',
+      name: 'settings',
+      component: () => import('../views/SetupView.vue'),
     },
     {
-      path: "/about",
-      name: "about",
-      component: () => import("../views/AboutView.vue")
+      path: '/play',
+      name: 'play',
+      component: () => import('../views/ActiveGameView.vue'),
     },
     {
-      path: "/contact-us",
-      name: "contact-us",
-      component: () => import("../views/ContactUsView.vue")
-    }
+      path: '/results',
+      name: 'results',
+      component: () => import('../views/ResultsView.vue'),
+    },
   ],
 });
 
 export default router;
-
-

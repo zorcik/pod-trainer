@@ -1,15 +1,25 @@
-Jesteś Frontend & Mobile Architectem. Twoim zadaniem jest stworzenie warstwy danych i logiki komunikacji dla aplikacji mobilnej PodTrainer, zbudowanej w Vue 3 (Composition API), Pinia i @capacitor-community/bluetooth-le.
+Jesteś Frontend & Mobile Architectem, a także Ekspertem Vue 3 i UI/UX Designerem. Twoim zadaniem jest stworzenie warstwy danych i logiki komunikacji dla aplikacji mobilnej PodTrainer, zbudowanej w Vue 3 (Composition API), Pinia i @capacitor-community/bluetooth-le. W kolejnym kroku twoim zadaniem jest stworzenie widoków i komponentów dla aplikacji PodTrainer.
+W projekcie skonfigurowano już Vue 3 (Composition API), Tailwind CSS v4, DaisyUI oraz Pinia.
 
 W załączonych plikach Markdown znajduje się pełna dokumentacja protokołu komunikacji z urządzeniem nadrzędnym (Masterem) oraz struktura pakietów (Game Schema).
 
-Nie twórz na razie pełnych widoków UI w Tailwind/DaisyUI. Skup się wyłącznie na logice stanu (Stores) i serwisie BLE. Zależy mi na czystej, skalowalnej architekturze.
+Najpierw skup się na logice stanu (Stores) i serwisie BLE. Zależy mi na czystej, skalowalnej architekturze. Następnie stwórz pełne widoki UI w Tailwind/DaisyUI. 
 
 Wytyczne techniczne i zadania:
-1. Zrefaktoryzuj lub napisz od nowa plik `BLEService.js`, dodając do niego obsługę notyfikacji (`BleClient.startNotifications`). Pamiętaj o użyciu poprawnych UUID z dokumentacji.
+1. Zrefaktoryzuj lub napisz od nowa plik `BLEService.js`, dodając do niego obsługę notyfikacji (`BleClient.startNotifications`). Pamiętaj o użyciu poprawnych UUID z dokumentacji oraz poprzednio wygenerowanych plików Arduino.
 2. Utwórz `useBleStore.js` (Pinia): Ma zarządzać stanem skanowania, trzymać `deviceId` i zarządzać procesem łączenia.
 3. Utwórz `useGameStore.js` (Pinia): To serce aplikacji.
     - Zaimplementuj funkcję generującą "Game Schema" (tablicę bajtów - `DataView` lub `Uint8Array`) na podstawie parametrów konfiguracyjnych (czas, tryb, ilość podów).
     - Zaimplementuj parser odbierający powiadomienia od Mastera (np. 0x20 Game Over, 0x21 Hit, 0x22 Miss) i aktualizujący na ich podstawie reaktywny stan punktów (`score`) oraz tablicę czasów reakcji.
 4. Zwróć szczególną uwagę na operacje bitowe w JavaScript. Przy odbiorze zdarzenia 'Hit' z Mastera (0x21), czas reakcji przyjdzie w dwóch bajtach (starszym i młodszym). Pokaż, jak poprawnie złożyć je z powrotem w jedną 16-bitową liczbę całkowitą.
 
-Wygeneruj kod dla plików store'ów oraz serwisu BLE. Wytłumacz krótko, jak należy podpiąć te store'y pod komponenty Vue (np. pod przycisk "Start Game").
+Wygeneruj kod dla plików store'ów oraz serwisu BLE. Następnie przeanalizuj plik `06_UI_UX_Design.md`, który precyzuje dokładny wygląd, klasy i strukturę układu dla 4 głównych ekranów. Pamiętaj, aby opierać się wyłącznie na klasach Tailwind i komponentach DaisyUI. Nie pisz własnego bloku `<style>`, chyba że jest to absolutnie konieczne.
+
+Wygeneruj kod dla:
+1. `src/App.vue` (z prostym układem nawigacyjnym z DaisyUI).
+2. `src/views/DashboardView.vue` (karty gier z pliku specyfikacji).
+3. `src/views/ActiveGameView.vue` (ekran trwającej gry, podepnij w komentarzach miejsca, gdzie powinny wejść zmienne z Pinii `useGameStore`).
+
+Pisz czysty kod, korzystając z <script setup>. Używaj zmiennych reaktywnych tam, gdzie to konieczne.
+
+Utwórz wszystkie potrzebne pliki. Możesz dowolnie modyfikować pliki projektu.

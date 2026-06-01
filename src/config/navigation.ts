@@ -1,8 +1,7 @@
 import {
-  HomeIcon,
-  Cog6ToothIcon,
-  InformationCircleIcon,
-} from "@heroicons/vue/24/outline";
+  Squares2X2Icon,
+  LinkIcon,
+} from '@heroicons/vue/24/outline';
 
 export interface DrawerEntry {
   path: string;
@@ -11,22 +10,21 @@ export interface DrawerEntry {
   icon?: any;
 }
 
+/**
+ * Wpisy nawigacji dla PodTrainer.
+ * Używane przez bottom tab bar w App.vue.
+ */
 export const drawerEntries: DrawerEntry[] = [
   {
-    path: "/",
-    label: "Home",
-    className: "",
-    icon: HomeIcon,
+    path: '/',
+    label: 'Gry',
+    className: '',
+    icon: Squares2X2Icon,
   },
   {
-    path: "/settings",
-    label: "Settings",
-    className: "",
-    icon: Cog6ToothIcon,
-  },
-  {
-    path: "/about",
-    label: "About",
-    icon: InformationCircleIcon,
+    path: '/settings',
+    label: 'Połączenie',
+    className: '',
+    icon: LinkIcon,
   },
 ];
