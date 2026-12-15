@@ -1,31 +1,33 @@
-# PodTrainer - Protokół BLE i Silnik Gry
+# PodTrainer - Protokół BLE (v2.0) i Silnik Gry
 
 ## 1. Założenia Silnika Gry na Masterze
-Master działa jako niezależna maszyna stanów (Game Engine). Aplikacja mobilna wysyła do Mastera jedynie jednorazowy, spakowany zbiór reguł gry (Game Schema) przed startem. Cała logika (losowanie podów z użyciem sprzętowego RNG w ESP32, sprawdzanie limitów) odbywa się na Masterze bez udziału aplikacji w czasie rzeczywistym.
+Master realizuje całą logikę gry (5 trybów) w niezależnym zadaniu `taskGameEngine` i jest jedynym źródłem prawdy dla punktacji (`score1`, `score2`). W przypadku utraty połączenia BLE w trakcie rozgrywki Master automatycznie przerywa grę i gasi wszystkie pody.
 
-## 2. UUID Serwisów i Charakterystyk BLE
+## 2. UUID Serwisów i Charakterystyk BLE (Nordic UART Service)
 - **Service UUID:** `6E400001-B5A3-F393-E0A9-E50E24DCCA9E`
-- **RX UUID (App -> Master):** `6E400002-B5A3-F393-E0A9-E50E24DCCA9E` (Write)
-- **TX UUID (Master -> App):** `6E400003-B5A3-F393-E0A9-E50E24DCCA9E` (Notify)
+- **RX UUID (App → Master, Write):** `6E400002-B5A3-F393-E0A9-E50E24DCCA9E`
+- **TX UUID (Master → App, Notify):** `6E400003-B5A3-F393-E0A9-E50E24DCCA9E`
 
-## 3. Zunifikowany Schemat Gry (App -> Master, Bajty 0-15)
-Struktura danych przesyłana do Mastera w celu zainicjowania gry (Command `0x11` w Bajcie 0):
-
+## 3. Zunifikowany Schemat Gry (`GameSchema`, App → Master, 16 bajtów, Little-Endian)
 | Bajt | Parametr | Typ | Opis |
 | :--- | :--- | :--- | :--- |
-| 0 | `CMD_ID` | `uint8_t` | `0x11` = Start gry, `0x10` = Ping/Identyfikacja, `0x12` = Stop |
-| 1 | `MODE` | `uint8_t` | `1`=Random Strike, `2`=Sequence, `3`=Tug of War |
-| 2-3 | `PODS` | `uint16_t` | Maska bitowa aktywnych Podów (Bit 0 = ID 1, Bit 15 = ID 16) |
-| 4-5 | `TIME_LIM` | `uint16_t` | Całkowity czas gry w sekundach (`0` = bez limitu) |
-| 6-7 | `SCORE_LIM`| `uint16_t` | Limit punktów kończący grę (`0` = bez limitu) |
-| 8-9 | `TIMEOUT` | `uint16_t` | Czas świecenia pojedynczego Poda w ms (trudność) |
-| 10-11| `DEL_MIN` | `uint16_t` | Minimalny odstęp między zapaleniami w ms |
-| 12-13| `DEL_MAX` | `uint16_t` | Maksymalny odstęp między zapaleniami w ms |
-| 14 | `COLORS` | `uint8_t` | Dozwolone kolory w grze (maska bitowa) |
-| 15 | `FLAGS` | `uint8_t` | Modyfikatory (np. Bit 0 = tracisz punkt za MISS) |
+| 0 | `CMD_ID` | `uint8_t` | `0x10` = Ping, `0x11` = Start gry, `0x12` = Stop |
+| 1 | `MODE` | `uint8_t` | `1`=Random/Decoy, `2`=Sequence, `3`=HomeBase, `4`=DuelZones, `5`=SpeedRamp |
+| 2–3 | `PODS` | `uint16_t` | Maska bitowa aktywnych podów (Bit 0 = ID 1 .. Bit 15 = ID 16) |
+| 4–5 | `TIME_LIM` | `uint16_t` | Limit czasu gry w sekundach (`0` = bez limitu) |
+| 6–7 | `SCORE_LIM` | `uint16_t` | Limit punktów (`0` = brak) lub liczba żyć w trybie `5` (SpeedRamp) |
+| 8–9 | `TIMEOUT` | `uint16_t` | Czas świecenia poda w ms |
+| 10–11 | `DEL_MIN` | `uint16_t` | Minimalny odstęp między zapaleniami w ms |
+| 12–13 | `DEL_MAX` | `uint16_t` | Maksymalny odstęp między zapaleniami w ms |
+| 14 | `COLORS` | `uint8_t` | Dolny nibble = Kolor 1 / Gracz 1; Górny nibble = Kolor 2 / Gracz 2 / Pułapka / Baza |
+| 15 | `FLAGS` | `uint8_t` | `0x01`=MISS_PENALTY, `0x04`=MULTI_LIGHT, `0x08`=NO_REPEAT, `0x10`=DECOY, `0x20`=MULTIPLAYER |
 
-## 4. Notyfikacje w Czasie Rzeczywistym (Master -> App)
-Aplikacja musi nasłuchiwać na Notyfikacje BLE podczas gry:
-- `[0x20, 0x00, 0x00, 0x00]` - **Game Over:** Przekroczono limit czasu lub punktów.
-- `[0x21, POD_ID, TIME_H, TIME_L]` - **Hit:** Trafienie, `TIME_H/L` to czas reakcji w ms.
-- `[0x22, POD_ID, 0x00, 0x00]` - **Miss:** Czas na reakcję upłynął.
+## 4. Notyfikacje w Czasie Rzeczywistym (Master → App, 9 bajtów, Big-Endian)
+| Bajt | Pole | Typ | Opis |
+| :--- | :--- | :--- | :--- |
+| 0 | `EVENT_ID` | `uint8_t` | `0x20`=GAME_OVER, `0x21`=HIT, `0x22`=MISS, `0x23`=ROUND_OK, `0x24`=FOUL (pułapka) |
+| 1 | `POD_ID` | `uint8_t` | ID poda (`1–16`) lub `0` przy `GAME_OVER`/`ROUND_OK` |
+| 2–3 | `VALUE` | `uint16_t` | Czas reakcji w ms (`HIT`/`FOUL`), numer rundy (`ROUND_OK`) lub `0` |
+| 4 | `PLAYER_ID` | `uint8_t` | `0`=singleplayer, `1`=Gracz 1, `2`=Gracz 2 (przy `GAME_OVER`: zwycięzca `0`/`1`/`2`) |
+| 5–6 | `SCORE_1` | `int16_t` | Autorytatywny wynik Gracza 1 / singleplayer (ze znakiem) |
+| 7–8 | `SCORE_2` | `int16_t` | Autorytatywny wynik Gracza 2 (multiplayer) lub pozostałe życia (`SpeedRamp`) |

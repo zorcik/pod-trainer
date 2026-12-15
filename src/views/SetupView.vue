@@ -1,96 +1,82 @@
-<script setup>
-/**
- * SetupView.vue — Ekran konfiguracji BLE i testowania hardware'u
- *
- * Cel (doc 06, sekcja 2.1):
- *   - Skanowanie urządzeń BLE PodTrainer
- *   - Łączenie z Masterem
- *   - Test podów (Ping — fizyczne miganie)
- *   - Suwak liczby aktywnych podów
- *
- * Cały stan zarządzany przez useBleStore (Pinia).
- */
+<script setup lang="ts">
 import { ref } from 'vue';
-import { useBleStore } from '../stores/useBleStore.js';
+import { useBleStore } from '../stores/useBleStore';
+import type { ScanResult } from '../services/BLEService';
 import {
   MagnifyingGlassIcon,
   SignalIcon,
   XMarkIcon,
+  CheckCircleIcon,
 } from '@heroicons/vue/24/outline';
 
 const bleStore = useBleStore();
 
-/** Liczba podów do testu Ping (suwak) */
-const podCount = ref(6);
+const connectingDeviceId = ref<string | null>(null);
+const isPinging = ref(false);
+const pingSuccess = ref(false);
 
-/** Flaga łączenia (animacja na przycisku "Połącz") */
-const isConnecting = ref(false);
-
-/**
- * Rozpocznij skanowanie BLE.
- * Wyniki trafiają do bleStore.scanResults.
- */
-async function handleScan() {
+async function handleScan(): Promise<void> {
   await bleStore.startScan();
 }
 
-/**
- * Połącz z wybranym urządzeniem.
- * @param {Object} scanResult — Element z bleStore.scanResults
- */
-async function handleConnect(scanResult) {
-  isConnecting.value = true;
+async function handleConnect(scanResult: ScanResult): Promise<void> {
+  connectingDeviceId.value = scanResult.device.deviceId;
   try {
     await bleStore.connectToDevice({
       deviceId: scanResult.device.deviceId,
       name: scanResult.localName || scanResult.device.name || 'PodTrainer',
     });
-  } catch (e) {
-    console.error('Błąd łączenia:', e);
+  } catch {
+    // Błąd prezentowany przez bleStore.lastError
   } finally {
-    isConnecting.value = false;
+    connectingDeviceId.value = null;
   }
 }
 
-/**
- * Wyślij komendę Ping do podów.
- * Maska bitowa: (1 << podCount) - 1
- * np. 6 podów → bity 0-5 → 0x3F
- */
-async function handlePing() {
-  const mask = (1 << podCount.value) - 1;
+async function handlePing(): Promise<void> {
+  isPinging.value = true;
+  pingSuccess.value = false;
+  bleStore.clearError();
+
+  const mask = (1 << bleStore.configuredPodCount) - 1;
   try {
     await bleStore.sendPing(mask);
-  } catch (e) {
-    console.error('Błąd pinga:', e);
+    pingSuccess.value = true;
+    setTimeout(() => {
+      pingSuccess.value = false;
+    }, 2000);
+  } catch (e: unknown) {
+    const msg = e instanceof Error ? e.message : String(e);
+    bleStore.lastError = `Nie udało się wysłać komendy Ping: ${msg}`;
+  } finally {
+    isPinging.value = false;
   }
 }
 
-/** Rozłącz z bieżącym urządzeniem */
-async function handleDisconnect() {
+async function handleDisconnect(): Promise<void> {
   await bleStore.disconnect();
+}
+
+function formatDeviceId(id: string): string {
+  return id.length > 20 ? `${id.substring(0, 17)}...` : id;
 }
 </script>
 
 <template>
   <div class="p-4 flex flex-col gap-5 max-w-lg mx-auto">
-
-    <!-- ═══ Header ═══ -->
     <div class="animate-fade-in-up">
       <h2 class="text-2xl font-extrabold tracking-tight">Połączenie</h2>
-      <p class="text-sm opacity-50 mt-1">Skonfiguruj sieć BLE i przetestuj pody</p>
+      <p class="text-sm opacity-50 mt-1">Skonfiguruj sieć BLE i przetestuj aktywne pody</p>
     </div>
 
-    <!-- ═══════════════════════════════════════════ -->
-    <!-- STAN: PODŁĄCZONY                           -->
-    <!-- ═══════════════════════════════════════════ -->
-    <template v-if="bleStore.isConnected">
+    <div v-if="bleStore.lastError" role="alert" class="alert alert-error shadow-md">
+      <span class="text-sm flex-1">{{ bleStore.lastError }}</span>
+      <button class="btn btn-ghost btn-xs" @click="bleStore.clearError()">✕</button>
+    </div>
 
-      <!-- Karta połączenia -->
+    <template v-if="bleStore.isConnected">
       <div class="card bg-base-200 shadow-xl animate-scale-in">
         <div class="card-body gap-5">
-
-          <!-- Badge "Połączono" -->
           <div class="flex items-center justify-between">
             <div class="badge badge-success gap-2 py-3 px-4 font-semibold">
               <SignalIcon class="h-4 w-4" />
@@ -99,6 +85,7 @@ async function handleDisconnect() {
             <button
               id="btn-disconnect"
               class="btn btn-ghost btn-sm text-error"
+              title="Rozłącz"
               @click="handleDisconnect"
             >
               <XMarkIcon class="h-5 w-5" />
@@ -107,56 +94,52 @@ async function handleDisconnect() {
 
           <div class="divider my-0"></div>
 
-          <!-- Suwak liczby podów -->
           <div>
             <label class="label">
-              <span class="text-sm font-medium">Aktywne pody</span>
-              <span class="text-sm font-bold text-primary">{{ podCount }}</span>
+              <span class="text-sm font-medium">Liczba posiadanych podów</span>
+              <span class="text-sm font-bold text-primary">{{ bleStore.configuredPodCount }}</span>
             </label>
             <input
               id="range-pod-count"
               type="range"
-              :min="3"
+              :min="2"
               :max="16"
-              v-model.number="podCount"
-              class="range range-primary range-sm"
               :step="1"
+              v-model.number="bleStore.configuredPodCount"
+              class="range range-primary range-sm"
             />
             <div class="flex justify-between text-[10px] text-base-content/40 px-1 mt-1">
-              <span>3</span>
+              <span>2</span>
               <span>6</span>
               <span>10</span>
               <span>13</span>
               <span>16</span>
             </div>
+            <p class="text-xs opacity-50 mt-2">
+              Wartość zapisuje się automatycznie jako domyślna dla wszystkich gier.
+            </p>
           </div>
 
-          <!-- Przyciski akcji -->
           <button
             id="btn-ping"
             class="btn btn-accent w-full"
+            :disabled="isPinging"
             @click="handlePing"
           >
-            <SignalIcon class="h-5 w-5" />
-            Testuj Pody (Ping)
+            <span v-if="isPinging" class="loading loading-spinner loading-sm"></span>
+            <CheckCircleIcon v-else-if="pingSuccess" class="h-5 w-5" />
+            <SignalIcon v-else class="h-5 w-5" />
+            {{ pingSuccess ? 'Wysłano Ping!' : 'Testuj Pody (Ping)' }}
           </button>
-
         </div>
       </div>
 
-      <!-- Informacja -->
-      <div class="text-center text-xs opacity-40 mt-2">
-        Ping spowoduje miganie {{ podCount }} podów na potwierdzenie połączenia
+      <div class="text-center text-xs opacity-40">
+        Ping spowoduje 3-krotne miganie {{ bleStore.configuredPodCount }} podów (ID 1–{{ bleStore.configuredPodCount }})
       </div>
-
     </template>
 
-    <!-- ═══════════════════════════════════════════ -->
-    <!-- STAN: NIEPODŁĄCZONY                         -->
-    <!-- ═══════════════════════════════════════════ -->
     <template v-else>
-
-      <!-- Przycisk skanowania -->
       <button
         id="btn-scan"
         class="btn btn-primary w-full h-14 text-base animate-fade-in-up"
@@ -168,15 +151,13 @@ async function handleDisconnect() {
         {{ bleStore.isScanning ? 'Skanowanie...' : 'Skanuj Pody' }}
       </button>
 
-      <!-- Info pod skanowaniem -->
       <p
         v-if="!bleStore.isScanning && bleStore.scanResults.length === 0"
         class="text-center text-sm opacity-40 animate-fade-in-up delay-100"
       >
-        Naciśnij przycisk, aby wyszukać urządzenia PodTrainer w pobliżu
+        Naciśnij przycisk, aby wyszukać urządzenie Master PodTrainer w pobliżu
       </p>
 
-      <!-- Lista znalezionych urządzeń -->
       <div class="flex flex-col gap-3">
         <div
           v-for="(result, index) in bleStore.scanResults"
@@ -185,15 +166,15 @@ async function handleDisconnect() {
           :style="{ animationDelay: `${index * 80}ms` }"
         >
           <div class="card-body p-4">
-            <div class="flex items-center justify-between">
-              <div>
-                <div class="font-bold text-base">
+            <div class="flex items-center justify-between gap-3">
+              <div class="min-w-0">
+                <div class="font-bold text-base truncate">
                   {{ result.localName || result.device.name || 'PodTrainer' }}
                 </div>
-                <div class="text-xs opacity-40 font-mono mt-0.5">
-                  {{ result.device.deviceId.substring(0, 17) }}...
+                <div class="text-xs opacity-40 font-mono mt-0.5 truncate">
+                  {{ formatDeviceId(result.device.deviceId) }}
                 </div>
-                <div class="text-xs mt-1">
+                <div v-if="result.rssi !== undefined" class="text-xs mt-1">
                   <span class="opacity-50">Sygnał:</span>
                   <span
                     class="font-semibold ml-1"
@@ -205,18 +186,20 @@ async function handleDisconnect() {
               </div>
 
               <button
-                class="btn btn-primary btn-sm"
-                :class="{ 'btn-disabled': isConnecting }"
+                class="btn btn-primary btn-sm shrink-0"
+                :disabled="connectingDeviceId !== null"
                 @click="handleConnect(result)"
               >
-                <span v-if="isConnecting" class="loading loading-spinner loading-xs"></span>
-                {{ isConnecting ? '' : 'Połącz' }}
+                <span
+                  v-if="connectingDeviceId === result.device.deviceId"
+                  class="loading loading-spinner loading-xs"
+                ></span>
+                <span v-else>Połącz</span>
               </button>
             </div>
           </div>
         </div>
       </div>
-
     </template>
   </div>
 </template>

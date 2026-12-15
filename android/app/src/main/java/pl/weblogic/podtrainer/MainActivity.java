@@ -1,4 +1,4 @@
-package daisyui.vue;
+package pl.weblogic.podtrainer;
 
 import com.getcapacitor.BridgeActivity;
 

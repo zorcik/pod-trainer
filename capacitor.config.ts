@@ -1,9 +1,9 @@
 import type { CapacitorConfig } from '@capacitor/cli';
 
 const config: CapacitorConfig = {
-  appId: 'daisyui.vue',
-  appName: 'daisyui-vue',
-  webDir: 'dist'
+  appId: 'pl.weblogic.podtrainer',
+  appName: 'PodTrainer',
+  webDir: 'dist',
 };
 
 export default config;

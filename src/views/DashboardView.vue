@@ -1,80 +1,71 @@
-<script setup>
-/**
- * DashboardView.vue — Menu główne: wybór scenariusza gry
- *
- * Cel (doc 06, sekcja 2.2):
- *   - Siatka kart z predefiniowanymi scenariuszami gier
- *   - Kliknięcie karty → modal konfiguracji → przycisk START
- *   - Sprawdzanie połączenia BLE przed startem gry
- *
- * Scenariusze gier pobierane z useGameStore.GAME_PRESETS (doc 05).
- */
-import { ref, reactive, nextTick } from 'vue';
+<script setup lang="ts">
+import { ref, reactive, computed, nextTick } from 'vue';
 import { useRouter } from 'vue-router';
-import { useGameStore } from '../stores/useGameStore.js';
-import { useBleStore } from '../stores/useBleStore.js';
+import {
+  useGameStore,
+  MODE_SPEED_RAMP,
+  type GamePreset,
+  type GameConfig,
+} from '../stores/useGameStore';
+import { useBleStore } from '../stores/useBleStore';
 
 const router = useRouter();
 const gameStore = useGameStore();
 const bleStore = useBleStore();
 
-/** Aktualnie wybrany preset gry (do modala konfiguracji) */
-const selectedGame = ref(null);
+const activeFilter = ref<'all' | '1p' | '2p'>('all');
+const selectedGame = ref<GamePreset | null>(null);
+const configModal = ref<HTMLDialogElement | null>(null);
+const isLaunching = ref(false);
+const errorMsg = ref('');
 
-/** Edytowalna kopia konfiguracji (użytkownik może zmieniać parametry) */
-const editConfig = reactive({
-  mode: 0,
+const editConfig = reactive<GameConfig>({
+  mode: 1,
   podCount: 6,
   timeLim: 60,
   scoreLim: 0,
   timeout: 1000,
   delMin: 200,
-  delMax: 800,
+  delMax: 700,
   colors: 0x01,
   flags: 0x00,
 });
 
-/** Referencja do elementu <dialog> */
-const configModal = ref(null);
+const filteredPresets = computed(() => {
+  if (activeFilter.value === '1p') {
+    return gameStore.GAME_PRESETS.filter((p) => p.players === 1);
+  }
+  if (activeFilter.value === '2p') {
+    return gameStore.GAME_PRESETS.filter((p) => p.players === 2);
+  }
+  return gameStore.GAME_PRESETS;
+});
 
-/** Flaga ładowania (wysyłanie schematu BLE) */
-const isLaunching = ref(false);
-
-/** Komunikat błędu (np. brak połączenia BLE) */
-const errorMsg = ref('');
-
-/**
- * Otwórz modal konfiguracji dla wybranego presetu gry.
- * Kopiuje domyślne parametry presetu do edytowalnego obiektu.
- * @param {Object} preset — Element z GAME_PRESETS
- */
-function openConfig(preset) {
+function openConfig(preset: GamePreset): void {
   errorMsg.value = '';
   selectedGame.value = preset;
 
-  // Skopiuj konfigurację presetu do edytowalnego obiektu
   Object.assign(editConfig, preset.config);
+  // Użyj globalnej liczby podów z SetupView, ale nie mniej niż wymagane minimum gry
+  editConfig.podCount = Math.max(preset.minPods, bleStore.configuredPodCount);
 
   nextTick(() => {
     configModal.value?.showModal();
   });
 }
 
-/** Zamknij modal konfiguracji */
-function closeModal() {
+function closeModal(): void {
   configModal.value?.close();
 }
 
-/**
- * Uruchom grę z bieżącą konfiguracją.
- * 1. Sprawdza połączenie BLE
- * 2. Wywołuje gameStore.startGame()
- * 3. Nawiguje do /play
- */
-async function launchGame() {
-  // Walidacja: czy BLE jest podłączony?
+async function launchGame(): Promise<void> {
   if (!bleStore.isConnected) {
     errorMsg.value = 'Najpierw połącz się z PodTrainer w zakładce Połączenie!';
+    return;
+  }
+
+  if (selectedGame.value && editConfig.podCount < selectedGame.value.minPods) {
+    errorMsg.value = `Ten tryb wymaga minimum ${selectedGame.value.minPods} podów.`;
     return;
   }
 
@@ -82,10 +73,7 @@ async function launchGame() {
   errorMsg.value = '';
 
   try {
-    // Startuj grę (buduje schema, wysyła BLE, uruchamia timer)
-    await gameStore.startGame(editConfig, selectedGame.value?.name || 'Gra');
-
-    // Zamknij modal i przejdź do ekranu gry
+    await gameStore.startGame({ ...editConfig }, selectedGame.value?.name || 'Gra');
     closeModal();
     router.push('/play');
   } catch (e) {
@@ -99,67 +87,83 @@ async function launchGame() {
 
 <template>
   <div class="p-4 max-w-2xl mx-auto">
-
-    <!-- ═══ Header ═══ -->
-    <div class="mb-5 animate-fade-in-up">
+    <div class="mb-4 animate-fade-in-up">
       <h2 class="text-2xl font-extrabold tracking-tight">Wybierz Trening</h2>
-      <p class="text-sm opacity-50 mt-1">{{ gameStore.GAME_PRESETS.length }} scenariuszy treningowych</p>
+      <p class="text-sm opacity-50 mt-1">
+        {{ gameStore.GAME_PRESETS.length }} scenariuszy • skonfigurowane pody: {{ bleStore.configuredPodCount }}
+      </p>
     </div>
 
-    <!-- ═══ Grid kart gier (doc 06: grid grid-cols-1 md:grid-cols-2 gap-4) ═══ -->
-    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+    <!-- Filtr trybów -->
+    <div class="join w-full mb-5">
+      <button
+        class="btn btn-sm join-item flex-1"
+        :class="activeFilter === 'all' ? 'btn-primary' : 'btn-ghost bg-base-200'"
+        @click="activeFilter = 'all'"
+      >
+        Wszystkie ({{ gameStore.GAME_PRESETS.length }})
+      </button>
+      <button
+        class="btn btn-sm join-item flex-1"
+        :class="activeFilter === '1p' ? 'btn-primary' : 'btn-ghost bg-base-200'"
+        @click="activeFilter = '1p'"
+      >
+        1 Gracz
+      </button>
+      <button
+        class="btn btn-sm join-item flex-1"
+        :class="activeFilter === '2p' ? 'btn-primary' : 'btn-ghost bg-base-200'"
+        @click="activeFilter = '2p'"
+      >
+        2 Graczy
+      </button>
+    </div>
 
+    <!-- Siatka kart gier -->
+    <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
       <div
-        v-for="(preset, index) in gameStore.GAME_PRESETS"
+        v-for="(preset, index) in filteredPresets"
         :key="preset.id"
         class="card bg-base-200 shadow-xl border border-base-300/50 hover:border-primary/30 transition-all duration-300 cursor-pointer active:scale-[0.98] animate-fade-in-up"
-        :style="{ animationDelay: `${index * 80}ms` }"
+        :style="{ animationDelay: `${index * 60}ms` }"
         @click="openConfig(preset)"
       >
         <div class="card-body p-5">
-          <!-- Ikona + badge graczy -->
-          <div class="flex items-center justify-between">
+          <div class="flex items-center justify-between gap-2">
             <span class="text-4xl">{{ preset.icon }}</span>
-            <div
-              class="badge badge-outline font-semibold text-xs"
-              :class="preset.players === 1 ? 'badge-info' : 'badge-warning'"
-            >
-              {{ preset.players === 1 ? '1 Gracz' : '2 Graczy' }}
+            <div class="flex items-center gap-1.5">
+              <div v-if="preset.badgeText" class="badge badge-primary badge-xs font-bold py-2">
+                {{ preset.badgeText }}
+              </div>
+              <div
+                class="badge badge-outline font-semibold text-xs"
+                :class="preset.players === 1 ? 'badge-info' : 'badge-warning'"
+              >
+                {{ preset.players === 1 ? '1 Gracz' : '2 Graczy' }}
+              </div>
             </div>
           </div>
 
-          <!-- Nazwa gry -->
           <h3 class="card-title text-lg font-bold mt-2" :class="preset.accent">
             {{ preset.name }}
           </h3>
 
-          <!-- Podtytuł -->
-          <p class="text-sm font-medium opacity-60">{{ preset.subtitle }}</p>
+          <p class="text-sm font-medium opacity-65">{{ preset.subtitle }}</p>
+          <p class="text-xs opacity-45 mt-1 leading-relaxed">{{ preset.description }}</p>
 
-          <!-- Opis -->
-          <p class="text-xs opacity-40 mt-1 leading-relaxed">{{ preset.description }}</p>
-
-          <!-- Akcja -->
-          <div class="card-actions justify-end mt-3">
-            <button
-              class="btn btn-primary btn-sm"
-              @click.stop="openConfig(preset)"
-            >
-              Graj
+          <div class="card-actions items-center justify-between mt-3">
+            <span class="text-[11px] opacity-40">min. {{ preset.minPods }} pody</span>
+            <button class="btn btn-primary btn-sm" @click.stop="openConfig(preset)">
+              Konfiguruj
             </button>
           </div>
         </div>
       </div>
-
     </div>
 
-    <!-- ═══════════════════════════════════════════ -->
-    <!-- MODAL KONFIGURACJI GRY                     -->
-    <!-- ═══════════════════════════════════════════ -->
+    <!-- Modal konfiguracji -->
     <dialog ref="configModal" class="modal modal-bottom sm:modal-middle">
-      <div class="modal-box bg-base-200" v-if="selectedGame">
-
-        <!-- Header modala -->
+      <div v-if="selectedGame" class="modal-box bg-base-200">
         <div class="flex items-center gap-3 mb-4">
           <span class="text-3xl">{{ selectedGame.icon }}</span>
           <div>
@@ -170,15 +174,12 @@ async function launchGame() {
 
         <div class="divider my-2"></div>
 
-        <!-- Komunikat błędu -->
         <div v-if="errorMsg" role="alert" class="alert alert-error mb-4">
           <span class="text-sm">{{ errorMsg }}</span>
         </div>
 
-        <!-- ═══ Suwaki konfiguracji ═══ -->
         <div class="space-y-5">
-
-          <!-- Czas gry (tylko jeśli preset ma limit czasu) -->
+          <!-- Czas gry -->
           <div v-if="editConfig.timeLim > 0">
             <label class="label">
               <span class="text-sm font-medium">Czas gry</span>
@@ -200,8 +201,24 @@ async function launchGame() {
             </div>
           </div>
 
-          <!-- Limit punktów (tylko jeśli preset ma limit) -->
-          <div v-if="editConfig.scoreLim > 0">
+          <!-- Liczba żyć (Turbo Przetrwanie) -->
+          <div v-if="editConfig.mode === MODE_SPEED_RAMP">
+            <label class="label">
+              <span class="text-sm font-medium">Liczba żyć</span>
+              <span class="text-sm font-bold text-error">{{ editConfig.scoreLim }} ❤️</span>
+            </label>
+            <input
+              type="range"
+              :min="1"
+              :max="5"
+              :step="1"
+              v-model.number="editConfig.scoreLim"
+              class="range range-error range-sm"
+            />
+          </div>
+
+          <!-- Limit punktów (Iron Man) -->
+          <div v-else-if="editConfig.scoreLim > 0">
             <label class="label">
               <span class="text-sm font-medium">Limit punktów</span>
               <span class="text-sm font-bold text-secondary">{{ editConfig.scoreLim }}</span>
@@ -219,7 +236,9 @@ async function launchGame() {
           <!-- Trudność (timeout) -->
           <div v-if="editConfig.timeout > 0">
             <label class="label">
-              <span class="text-sm font-medium">Trudność (czas na reakcję)</span>
+              <span class="text-sm font-medium">
+                {{ editConfig.mode === MODE_SPEED_RAMP ? 'Początkowy czas na reakcję' : 'Czas na reakcję (trudność)' }}
+              </span>
               <span class="text-sm font-bold text-accent">{{ editConfig.timeout }}ms</span>
             </label>
             <input
@@ -244,17 +263,15 @@ async function launchGame() {
             </label>
             <input
               type="range"
-              :min="3"
+              :min="selectedGame.minPods"
               :max="16"
               :step="1"
               v-model.number="editConfig.podCount"
               class="range range-info range-sm"
             />
           </div>
-
         </div>
 
-        <!-- Przyciski akcji -->
         <div class="modal-action flex gap-2">
           <button class="btn btn-ghost" @click="closeModal">Anuluj</button>
           <button
@@ -267,10 +284,8 @@ async function launchGame() {
             🚀 START
           </button>
         </div>
-
       </div>
 
-      <!-- Backdrop (klik poza modal zamyka go) -->
       <form method="dialog" class="modal-backdrop">
         <button @click="closeModal">zamknij</button>
       </form>
