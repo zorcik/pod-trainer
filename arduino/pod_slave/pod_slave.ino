@@ -23,25 +23,21 @@
 #define SLAVE_ID  2
 
 /* ===========================================================================
- *  SEKCJA 1: DEFINICJE PINÓW (ZMIANA PINÓW PRZY REWIZJI HARDWARE)
+ *  SEKCJA 1: DEFINICJE PINÓW (PCB v1.1 — bez pinów strapping ESP32-C3)
  *
- *  UWAGA: Po zmianie pinów w nowej rewizji PCB zaktualizuj poniższe #define
+ *  UWAGA: Po zmianie pinów w kolejnej rewizji PCB zaktualizuj poniższe #define
  *  w OBU plikach firmware:
- *    1) arduino/pod_master/pod_master.ino  (SEKCJA 1, linie 36-46)
- *    2) arduino/pod_slave/pod_slave.ino    (SEKCJA 1, linie 37-47)
- *
- *  Wskazówka PCB v1.1: GPIO9 jest pinem strapping (BOOT) w ESP32-C3 —
- *  zalecane przeniesienie PIN_LED_G na wolny pin (np. GPIO6), a opcjonalnie
- *  PIN_NRF_CSN (GPIO8) i PIN_NRF_SCK (GPIO2) na GPIO0 / GPIO1.
+ *    1) arduino/pod_master/pod_master.ino  (SEKCJA 1)
+ *    2) arduino/pod_slave/pod_slave.ino    (SEKCJA 1)
  * =========================================================================== */
 #define PIN_NRF_MISO  3   // SPI MISO → NRF24L01
 #define PIN_NRF_MOSI  4   // SPI MOSI → NRF24L01
-#define PIN_NRF_SCK   2   // SPI Clock → NRF24L01
-#define PIN_NRF_CSN   8   // SPI Chip Select → NRF24L01
+#define PIN_NRF_SCK   1   // SPI Clock → NRF24L01 (zmiana z GPIO2 w PCB v1.1)
+#define PIN_NRF_CSN   0   // SPI Chip Select → NRF24L01 (zmiana z GPIO8 w PCB v1.1)
 #define PIN_NRF_CE    7   // Chip Enable → NRF24L01
 
 #define PIN_LED_R     5   // LED Czerwona  (HIGH = włączona)
-#define PIN_LED_G     9   // LED Zielona   (HIGH = włączona)
+#define PIN_LED_G     6   // LED Zielona   (HIGH = włączona; zmiana z GPIO9 w PCB v1.1)
 #define PIN_LED_B     10  // LED Niebieska (HIGH = włączona)
 
 #define PIN_SWITCH    20  // Przycisk — aktywny LOW (programowy debounce 30 ms)

@@ -32,24 +32,24 @@
 
 > ⚠️ **Przed flashowaniem Slave'a** zmień `#define SLAVE_ID 2` w `arduino/pod_slave/pod_slave.ino` na unikalne ID z zakresu `2–16`.
 
-### 📍 Gdzie zmienić numery PIN-ów w kodzie (przy nowej rewizji PCB)
+### 📍 Pinout (PCB v1.1) i gdzie zmienić numery PIN-ów w kodzie
 
 Wszystkie piny są zdefiniowane makrami `#define PIN_*` w **dwóch plikach** (identyczne mapowanie dla Mastera i Slave'ów):
 
-1. **`arduino/pod_master/pod_master.ino`** → **`SEKCJA 1: DEFINICJE PINÓW` (linie 36–46)**
-2. **`arduino/pod_slave/pod_slave.ino`** → **`SEKCJA 1: DEFINICJE PINÓW` (linie 37–47)**
+1. **`arduino/pod_master/pod_master.ino`** → **`SEKCJA 1: DEFINICJE PINÓW` (linie 32–42)**
+2. **`arduino/pod_slave/pod_slave.ino`** → **`SEKCJA 1: DEFINICJE PINÓW` (linie 33–43)**
 
-| Makro | Obecny pin (PCB v1.0) | Funkcja | Uwagi do rewizji PCB v1.1 |
-|-------|-----------------------|---------|---------------------------|
-| `PIN_NRF_MISO` | `GPIO3` | SPI MISO → NRF24 | OK |
-| `PIN_NRF_MOSI` | `GPIO4` | SPI MOSI → NRF24 | OK |
-| `PIN_NRF_SCK` | `GPIO2` | SPI SCK → NRF24 | Pin strapping — opcjonalnie przenieść na `GPIO1` |
-| `PIN_NRF_CSN` | `GPIO8` | NRF24 CSN | Pin strapping + LED płytki — opcjonalnie przenieść na `GPIO0` |
-| `PIN_NRF_CE` | `GPIO7` | NRF24 CE | OK |
-| `PIN_LED_R` | `GPIO5` | LED Czerwona (HIGH = ON) | OK |
-| `PIN_LED_G` | `GPIO9` | LED Zielona (HIGH = ON) | **⚠️ Pin BOOT ESP32-C3 — przenieść np. na `GPIO6`** |
-| `PIN_LED_B` | `GPIO10` | LED Niebieska (HIGH = ON) | OK |
-| `PIN_SWITCH` | `GPIO20` | Przycisk (aktywny LOW) | Debouncing realizowany programowo (30 ms) |
+| Makro | Pin (PCB v1.1) | Funkcja |
+|-------|----------------|---------|
+| `PIN_NRF_MISO` | `GPIO3` | SPI MISO → NRF24 |
+| `PIN_NRF_MOSI` | `GPIO4` | SPI MOSI → NRF24 |
+| `PIN_NRF_SCK` | `GPIO1` | SPI SCK → NRF24 |
+| `PIN_NRF_CSN` | `GPIO0` | NRF24 CSN |
+| `PIN_NRF_CE` | `GPIO7` | NRF24 CE |
+| `PIN_LED_R` | `GPIO5` | LED Czerwona (HIGH = ON) |
+| `PIN_LED_G` | `GPIO6` | LED Zielona (HIGH = ON) |
+| `PIN_LED_B` | `GPIO10` | LED Niebieska (HIGH = ON) |
+| `PIN_SWITCH` | `GPIO20` | Przycisk (aktywny LOW, programowy debounce 30 ms) |
 
 ---
 
