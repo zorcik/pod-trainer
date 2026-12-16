@@ -2,9 +2,9 @@
  * useGameStore.ts — Pinia Store: Logika gier PodTrainer (Protokół v2.0)
  *
  * Zgodny z firmware pod_master.ino v2.0:
- *   - 5 trybów silnika (Random/Decoy, Sequence, HomeBase, DuelZones, SpeedRamp)
- *   - 8 grywalnych scenariuszy (usunięto fizycznie niegrywalne Color Clash i Tug of War)
- *   - 9-bajtowe notyfikacje BLE z autorytatywnymi wynikami Mastera (score1, score2, playerId)
+ *   - 6 trybów silnika (Random/Decoy, Sequence, HomeBase, DuelZones, SpeedRamp, ColorParty 2-6P)
+ *   - 9 grywalnych scenariuszy
+ *   - 9-bajtowe notyfikacje BLE z autorytatywnymi wynikami Mastera
  */
 
 import { defineStore } from 'pinia';
@@ -18,6 +18,7 @@ export const MODE_SEQUENCE = 2;
 export const MODE_HOME_BASE = 3;
 export const MODE_DUEL_ZONES = 4;
 export const MODE_SPEED_RAMP = 5;
+export const MODE_COLOR_PARTY = 6;
 
 export const FLAG_MISS_PENALTY = 0x01;
 export const FLAG_MULTI_LIGHT = 0x04;
@@ -30,6 +31,9 @@ export const BLE_HIT = 0x21;
 export const BLE_MISS = 0x22;
 export const BLE_ROUND_OK = 0x23;
 export const BLE_FOUL = 0x24;
+
+/** Paleta 6 graczy — dokładnie ta sama kolejność co PARTY_COLORS w pod_master.ino */
+export const PARTY_COLOR_CODES = [1, 2, 4, 3, 5, 6] as const;
 
 export interface GameConfig {
   mode: number;
@@ -49,7 +53,8 @@ export interface GamePreset {
   subtitle: string;
   description: string;
   icon: string;
-  players: 1 | 2;
+  minPlayers: number;
+  maxPlayers: number;
   minPods: number;
   badgeText?: string;
   accent: string;
@@ -64,20 +69,30 @@ export interface ReactionEntry {
 }
 
 export interface ColorMeta {
+  code: number;
   name: string;
   textClass: string;
   borderClass: string;
   dotClass: string;
 }
 
+export interface RankedPlayer {
+  playerId: number;
+  score: number;
+  hits: number;
+  avgReaction: number;
+  color: ColorMeta;
+  rank: number;
+}
+
 const COLOR_MAP: Record<number, ColorMeta> = {
-  1: { name: 'Czerwony', textClass: 'text-red-500', borderClass: 'border-red-500', dotClass: 'bg-red-500' },
-  2: { name: 'Zielony', textClass: 'text-green-400', borderClass: 'border-green-400', dotClass: 'bg-green-400' },
-  3: { name: 'Żółty', textClass: 'text-yellow-400', borderClass: 'border-yellow-400', dotClass: 'bg-yellow-400' },
-  4: { name: 'Niebieski', textClass: 'text-blue-500', borderClass: 'border-blue-500', dotClass: 'bg-blue-500' },
-  5: { name: 'Magenta', textClass: 'text-fuchsia-400', borderClass: 'border-fuchsia-400', dotClass: 'bg-fuchsia-400' },
-  6: { name: 'Cyjan', textClass: 'text-cyan-400', borderClass: 'border-cyan-400', dotClass: 'bg-cyan-400' },
-  7: { name: 'Biały', textClass: 'text-white', borderClass: 'border-white', dotClass: 'bg-white' },
+  1: { code: 1, name: 'Czerwony', textClass: 'text-red-500', borderClass: 'border-red-500', dotClass: 'bg-red-500' },
+  2: { code: 2, name: 'Zielony', textClass: 'text-green-400', borderClass: 'border-green-400', dotClass: 'bg-green-400' },
+  3: { code: 3, name: 'Żółty', textClass: 'text-yellow-400', borderClass: 'border-yellow-400', dotClass: 'bg-yellow-400' },
+  4: { code: 4, name: 'Niebieski', textClass: 'text-blue-500', borderClass: 'border-blue-500', dotClass: 'bg-blue-500' },
+  5: { code: 5, name: 'Magenta', textClass: 'text-fuchsia-400', borderClass: 'border-fuchsia-400', dotClass: 'bg-fuchsia-400' },
+  6: { code: 6, name: 'Cyjan', textClass: 'text-cyan-400', borderClass: 'border-cyan-400', dotClass: 'bg-cyan-400' },
+  7: { code: 7, name: 'Biały', textClass: 'text-white', borderClass: 'border-white', dotClass: 'bg-white' },
 };
 
 export function getColorMeta(code: number): ColorMeta {
@@ -93,6 +108,31 @@ async function safeHaptic(style: ImpactStyle): Promise<void> {
 }
 
 export const GAME_PRESETS: GamePreset[] = [
+  // ═══ MULTIPLAYER 2–6 GRACZY ═══
+  {
+    id: 'colorParty',
+    name: 'Wyścig Kolorów',
+    subtitle: 'Imprezowy multiplayer 2–6 graczy',
+    description: 'Każdy gracz ma własny kolor! Wciśnij jak najwięcej podów w swoim kolorze przed końcem czasu.',
+    icon: '🌈',
+    minPlayers: 2,
+    maxPlayers: 6,
+    minPods: 2,
+    badgeText: 'NOWOŚĆ',
+    accent: 'text-emerald-400',
+    config: {
+      mode: MODE_COLOR_PARTY,
+      podCount: 4,
+      timeLim: 60,
+      scoreLim: 0,
+      timeout: 2000, // 2.0 s wyświetlania koloru
+      delMin: 250,
+      delMax: 550,
+      colors: 4, // W MODE_COLOR_PARTY pole colors oznacza liczbę graczy (2..6)
+      flags: FLAG_MULTIPLAYER | FLAG_MULTI_LIGHT,
+    },
+  },
+
   // ═══ SINGLEPLAYER (6 gier) ═══
   {
     id: 'reflexStrike',
@@ -100,7 +140,8 @@ export const GAME_PRESETS: GamePreset[] = [
     subtitle: 'Klasyczny trening szybkości',
     description: 'Pody zapalają się losowo bez powtórzeń. Zgaś jak najwięcej w wyznaczonym czasie.',
     icon: '⚡',
-    players: 1,
+    minPlayers: 1,
+    maxPlayers: 1,
     minPods: 2,
     accent: 'text-red-500',
     config: {
@@ -111,7 +152,7 @@ export const GAME_PRESETS: GamePreset[] = [
       timeout: 1000,
       delMin: 200,
       delMax: 700,
-      colors: 0x01, // Czerwony
+      colors: 0x01,
       flags: FLAG_NO_REPEAT,
     },
   },
@@ -121,9 +162,9 @@ export const GAME_PRESETS: GamePreset[] = [
     subtitle: 'Trening kontroli i uwagi',
     description: 'Uderzaj ZIELONE (+1 pkt), ignoruj CZERWONE pułapki (-2 pkt za błąd!).',
     icon: '🎯',
-    players: 1,
+    minPlayers: 1,
+    maxPlayers: 1,
     minPods: 2,
-    badgeText: 'NOWOŚĆ',
     accent: 'text-green-400',
     config: {
       mode: MODE_RANDOM,
@@ -143,9 +184,9 @@ export const GAME_PRESETS: GamePreset[] = [
     subtitle: 'Wahadłowy trening zwinności',
     description: 'Naprzemiennie uderzaj losowy cel (zielony) i wracaj do bazy na Pod #1 (cyjan).',
     icon: '🏃',
-    players: 1,
+    minPlayers: 1,
+    maxPlayers: 1,
     minPods: 2,
-    badgeText: 'NOWOŚĆ',
     accent: 'text-cyan-400',
     config: {
       mode: MODE_HOME_BASE,
@@ -165,19 +206,19 @@ export const GAME_PRESETS: GamePreset[] = [
     subtitle: 'Rosnące tempo, 3 życia',
     description: 'Każde trafienie przyspiesza grę o 5%. Trzy pudła kończą rozgrywkę!',
     icon: '🔥',
-    players: 1,
+    minPlayers: 1,
+    maxPlayers: 1,
     minPods: 2,
-    badgeText: 'NOWOŚĆ',
     accent: 'text-fuchsia-400',
     config: {
       mode: MODE_SPEED_RAMP,
       podCount: 4,
       timeLim: 0,
-      scoreLim: 3, // Liczba żyć
+      scoreLim: 3,
       timeout: 1500,
       delMin: 150,
       delMax: 500,
-      colors: 0x05, // Magenta
+      colors: 0x05,
       flags: FLAG_NO_REPEAT,
     },
   },
@@ -187,7 +228,8 @@ export const GAME_PRESETS: GamePreset[] = [
     subtitle: 'Maraton celności',
     description: 'Zdobądź limit punktów bez limitu czasu. Każde pudło odejmuje 1 punkt!',
     icon: '🏋️',
-    players: 1,
+    minPlayers: 1,
+    maxPlayers: 1,
     minPods: 2,
     accent: 'text-yellow-400',
     config: {
@@ -198,7 +240,7 @@ export const GAME_PRESETS: GamePreset[] = [
       timeout: 750,
       delMin: 150,
       delMax: 350,
-      colors: 0x03, // Żółty
+      colors: 0x03,
       flags: FLAG_MISS_PENALTY | FLAG_NO_REPEAT,
     },
   },
@@ -208,7 +250,8 @@ export const GAME_PRESETS: GamePreset[] = [
     subtitle: 'Pamięć absolutna',
     description: 'Zapamiętaj rosnącą sekwencję świateł i odtwórz ją w dokładnej kolejności.',
     icon: '🧠',
-    players: 1,
+    minPlayers: 1,
+    maxPlayers: 1,
     minPods: 2,
     accent: 'text-blue-500',
     config: {
@@ -219,21 +262,21 @@ export const GAME_PRESETS: GamePreset[] = [
       timeout: 1200,
       delMin: 400,
       delMax: 400,
-      colors: 0x04, // Niebieski
+      colors: 0x04,
       flags: 0x00,
     },
   },
 
-  // ═══ MULTIPLAYER 1v1 (2 gry w pełni grywalne na 1-przyciskowych podach) ═══
+  // ═══ MULTIPLAYER 1v1 (2 gry) ═══
   {
     id: 'zoneDuel',
     name: 'Strefa 1v1',
     subtitle: 'Niezależny wyścig w dwóch strefach',
     description: 'Połowa podów należy do G1 (Czerwony), połowa do G2 (Niebieski). Kto szybszy!',
     icon: '⚔️',
-    players: 2,
+    minPlayers: 2,
+    maxPlayers: 2,
     minPods: 4,
-    badgeText: 'NOWOŚĆ',
     accent: 'text-purple-400',
     config: {
       mode: MODE_DUEL_ZONES,
@@ -253,7 +296,8 @@ export const GAME_PRESETS: GamePreset[] = [
     subtitle: 'Whack-a-Mole 2 graczy',
     description: 'Wiele podów świeci jednocześnie! Czyść pole ze swojego koloru szybciej niż rywal.',
     icon: '💥',
-    players: 2,
+    minPlayers: 2,
+    maxPlayers: 2,
     minPods: 4,
     accent: 'text-orange-400',
     config: {
@@ -270,6 +314,10 @@ export const GAME_PRESETS: GamePreset[] = [
   },
 ];
 
+function createEmptyPlayerMap(): Record<number, number> {
+  return { 1: 0, 2: 0, 3: 0, 4: 0, 5: 0, 6: 0 };
+}
+
 export const useGameStore = defineStore('game', () => {
   const bleStore = useBleStore();
 
@@ -279,17 +327,18 @@ export const useGameStore = defineStore('game', () => {
   const gameModeName = ref('');
   const isMultiplayer = ref(false);
   const isDecoyMode = ref(false);
+  const playerCount = ref(1);
 
   const score = ref(0);
-  const playerScores = ref<{ 1: number; 2: number }>({ 1: 0, 2: 0 });
-  const playerHits = ref<{ 1: number; 2: number }>({ 1: 0, 2: 0 });
+  const playerScores = ref<Record<number, number>>(createEmptyPlayerMap());
+  const playerHits = ref<Record<number, number>>(createEmptyPlayerMap());
   const hits = ref(0);
   const misses = ref(0);
   const fouls = ref(0);
   const roundsCompleted = ref(0);
   const livesLeft = ref(0);
   const maxLives = ref(0);
-  const winner = ref<0 | 1 | 2>(0);
+  const winner = ref<number>(0);
   const endedByDisconnect = ref(false);
 
   const reactionTimes = ref<ReactionEntry[]>([]);
@@ -305,7 +354,6 @@ export const useGameStore = defineStore('game', () => {
   const lastGameSchema = ref<Uint8Array | null>(null);
   const lastGameConfig = ref<GameConfig | null>(null);
 
-  // Reaguj na niespodziewane rozłączenie BLE podczas gry
   bleStore.onUnexpectedDisconnect(() => {
     if (isGameActive.value) {
       endedByDisconnect.value = true;
@@ -313,13 +361,59 @@ export const useGameStore = defineStore('game', () => {
     }
   });
 
-  // ═══ Gettery ═══
-  const player1Color = computed<ColorMeta>(() =>
-    getColorMeta((lastGameConfig.value?.colors ?? 0x01) & 0x07)
+  // ═══ Gettery kolorów i rankingów ═══
+  function getPlayerColorMeta(playerId: number): ColorMeta {
+    if (gameMode.value === MODE_COLOR_PARTY) {
+      const code = PARTY_COLOR_CODES[Math.max(0, Math.min(5, playerId - 1))];
+      return getColorMeta(code);
+    }
+    const cfgColors = lastGameConfig.value?.colors ?? 0x41;
+    return playerId === 1
+      ? getColorMeta(cfgColors & 0x07)
+      : getColorMeta((cfgColors >> 4) & 0x07);
+  }
+
+  const player1Color = computed<ColorMeta>(() => getPlayerColorMeta(1));
+  const player2Color = computed<ColorMeta>(() => getPlayerColorMeta(2));
+
+  const activePlayerIds = computed<number[]>(() =>
+    Array.from({ length: playerCount.value }, (_, i) => i + 1)
   );
-  const player2Color = computed<ColorMeta>(() =>
-    getColorMeta(((lastGameConfig.value?.colors ?? 0x41) >> 4) & 0x07)
-  );
+
+  function getPlayerAvgReaction(playerId: number): number {
+    const entries = reactionTimes.value.filter((r) => r.playerId === playerId);
+    if (entries.length === 0) return 0;
+    return Math.round(entries.reduce((acc, r) => acc + r.time, 0) / entries.length);
+  }
+
+  const rankedPlayers = computed<RankedPlayer[]>(() => {
+    const list = activePlayerIds.value.map((pid) => ({
+      playerId: pid,
+      score: playerScores.value[pid] ?? 0,
+      hits: playerHits.value[pid] ?? 0,
+      avgReaction: getPlayerAvgReaction(pid),
+      color: getPlayerColorMeta(pid),
+      rank: 1,
+    }));
+
+    list.sort((a, b) => {
+      if (b.score !== a.score) return b.score - a.score;
+      if (a.avgReaction === 0 && b.avgReaction === 0) return a.playerId - b.playerId;
+      if (a.avgReaction === 0) return 1;
+      if (b.avgReaction === 0) return -1;
+      return a.avgReaction - b.avgReaction;
+    });
+
+    // Wspólna pozycja dla identycznego wyniku punktowego
+    for (let i = 0; i < list.length; i++) {
+      if (i > 0 && list[i].score === list[i - 1].score) {
+        list[i].rank = list[i - 1].rank;
+      } else {
+        list[i].rank = i + 1;
+      }
+    }
+    return list;
+  });
 
   const averageReaction = computed(() => {
     if (reactionTimes.value.length === 0) return 0;
@@ -352,12 +446,6 @@ export const useGameStore = defineStore('game', () => {
 
   const formattedTimeLeft = computed(() => formatMMSS(timeLeft.value));
   const formattedElapsed = computed(() => formatMMSS(elapsedTime.value));
-
-  function getPlayerAvgReaction(playerId: 1 | 2): number {
-    const entries = reactionTimes.value.filter((r) => r.playerId === playerId);
-    if (entries.length === 0) return 0;
-    return Math.round(entries.reduce((acc, r) => acc + r.time, 0) / entries.length);
-  }
 
   // ═══ Budowanie 16-bajtowego Game Schema (Little-Endian) ═══
   function buildGameSchema(config: GameConfig): Uint8Array {
@@ -392,7 +480,7 @@ export const useGameStore = defineStore('game', () => {
 
     const eventId = dataView.getUint8(0);
     const podId = dataView.getUint8(1);
-    const value = dataView.getUint16(2, false); // Big-Endian
+    const value = dataView.getUint16(2, false);
 
     const hasV2 = dataView.byteLength >= 9;
     const playerId = hasV2 ? dataView.getUint8(4) : 0;
@@ -401,21 +489,25 @@ export const useGameStore = defineStore('game', () => {
 
     // Synchronizuj autorytatywne wyniki z Mastera
     if (masterS1 !== null && masterS2 !== null) {
-      score.value = masterS1;
-      if (isMultiplayer.value) {
-        playerScores.value = { 1: masterS1, 2: masterS2 };
-      } else if (gameMode.value === MODE_SPEED_RAMP) {
-        livesLeft.value = Math.max(0, masterS2);
+      if (gameMode.value === MODE_COLOR_PARTY) {
+        if (eventId !== BLE_GAME_OVER && playerId >= 1 && playerId <= 6) {
+          playerScores.value[playerId] = masterS1;
+        }
+        score.value = masterS2; // łączna liczba trafień
+      } else {
+        score.value = masterS1;
+        if (isMultiplayer.value) {
+          playerScores.value[1] = masterS1;
+          playerScores.value[2] = masterS2;
+        } else if (gameMode.value === MODE_SPEED_RAMP) {
+          livesLeft.value = Math.max(0, masterS2);
+        }
       }
     }
 
     switch (eventId) {
       case BLE_GAME_OVER: {
-        if (playerId === 1 || playerId === 2) {
-          winner.value = playerId;
-        } else {
-          winner.value = 0;
-        }
+        winner.value = playerId;
         void safeHaptic(ImpactStyle.Heavy);
         void endGame();
         break;
@@ -423,8 +515,9 @@ export const useGameStore = defineStore('game', () => {
 
       case BLE_HIT: {
         hits.value++;
-        if (playerId === 1) playerHits.value[1]++;
-        if (playerId === 2) playerHits.value[2]++;
+        if (playerId >= 1 && playerId <= 6) {
+          playerHits.value[playerId] = (playerHits.value[playerId] ?? 0) + 1;
+        }
         if (!hasV2) score.value++;
 
         reactionTimes.value.push({
@@ -461,14 +554,13 @@ export const useGameStore = defineStore('game', () => {
     }
   }
 
-  // ═══ WakeLock (utrzymanie ekranu podczas gry) ═══
   async function acquireWakeLock(): Promise<void> {
     try {
       if ('wakeLock' in navigator) {
         wakeLockSentinel = await navigator.wakeLock.request('screen');
       }
     } catch {
-      // Niektóre przeglądarki blokują WakeLock bez gestu lub w tle
+      // ignoruj
     }
   }
 
@@ -483,7 +575,6 @@ export const useGameStore = defineStore('game', () => {
     }
   }
 
-  // ═══ Cykl życia gry ═══
   async function startGame(config: GameConfig, modeName = ''): Promise<void> {
     resetGameState();
 
@@ -491,6 +582,12 @@ export const useGameStore = defineStore('game', () => {
     gameModeName.value = modeName;
     isMultiplayer.value = (config.flags & FLAG_MULTIPLAYER) !== 0;
     isDecoyMode.value = (config.flags & FLAG_DECOY) !== 0;
+
+    if (config.mode === MODE_COLOR_PARTY) {
+      playerCount.value = Math.max(2, Math.min(6, config.colors));
+    } else {
+      playerCount.value = isMultiplayer.value ? 2 : 1;
+    }
 
     totalGameTime.value = config.timeLim;
     timeLeft.value = config.timeLim;
@@ -546,9 +643,10 @@ export const useGameStore = defineStore('game', () => {
   function resetGameState(): void {
     hasFinishedGame.value = false;
     endedByDisconnect.value = false;
+    playerCount.value = 1;
     score.value = 0;
-    playerScores.value = { 1: 0, 2: 0 };
-    playerHits.value = { 1: 0, 2: 0 };
+    playerScores.value = createEmptyPlayerMap();
+    playerHits.value = createEmptyPlayerMap();
     hits.value = 0;
     misses.value = 0;
     fouls.value = 0;
@@ -588,6 +686,7 @@ export const useGameStore = defineStore('game', () => {
     gameModeName,
     isMultiplayer,
     isDecoyMode,
+    playerCount,
     score,
     playerScores,
     playerHits,
@@ -608,6 +707,8 @@ export const useGameStore = defineStore('game', () => {
     lastGameConfig,
     player1Color,
     player2Color,
+    activePlayerIds,
+    rankedPlayers,
     averageReaction,
     bestReaction,
     worstReaction,
@@ -615,6 +716,7 @@ export const useGameStore = defineStore('game', () => {
     formattedTimeLeft,
     formattedElapsed,
     GAME_PRESETS,
+    getPlayerColorMeta,
     getPlayerAvgReaction,
     buildGameSchema,
     handleNotification,

@@ -102,6 +102,11 @@ volatile bool      bleNeedRestartAdv = false;
 #define MODE_HOME_BASE   3   // Baza Sprint (naprzemiennie: cel ↔ baza Pod #1)
 #define MODE_DUEL_ZONES  4   // Strefa 1v1 (połowa podów dla G1, połowa dla G2)
 #define MODE_SPEED_RAMP  5   // Turbo Przetrwanie (coraz szybciej, N żyć)
+#define MODE_COLOR_PARTY 6   // Wyścig Kolorów (2–6 graczy, każdy ma własny kolor)
+
+#define MAX_PARTY_PLAYERS 6
+// Paleta 6 wyraźnych kolorów dla graczy 1..6: Czerwony, Zielony, Niebieski, Żółty, Magenta, Cyjan
+const uint8_t PARTY_COLORS[MAX_PARTY_PLAYERS] = { 0x01, 0x02, 0x04, 0x03, 0x05, 0x06 };
 
 // Flagi modyfikatorów gry (bajt FLAGS)
 #define FLAG_MISS_PENALTY  0x01  // Bit 0: MISS odejmuje 1 pkt
@@ -178,15 +183,18 @@ uint8_t  numActivePods = 0;
 // Wyniki i statystyki
 int16_t  score1        = 0;     // Gracz 1 / wynik singleplayer
 int16_t  score2        = 0;     // Gracz 2 / pozostałe życia w SpeedRamp
+int16_t  partyScores[MAX_PARTY_PLAYERS + 1] = {0}; // Wyniki graczy 1..6 (MODE_COLOR_PARTY)
+uint8_t  partyPlayerCount = 0;
 uint16_t totalHits     = 0;
 uint16_t totalMisses   = 0;
 
 // Stan każdego poda (indeksowane 1..16) — deduplikacja i safety timeouty
-bool          podIsLit[MAX_PODS + 1]         = {false};
-uint8_t       podExpectedSeq[MAX_PODS + 1]   = {0};
-uint8_t       podAssignedColor[MAX_PODS + 1] = {0};
-bool          podIsDecoy[MAX_PODS + 1]       = {false};
-unsigned long podLitTimeMs[MAX_PODS + 1]     = {0};
+bool          podIsLit[MAX_PODS + 1]          = {false};
+uint8_t       podExpectedSeq[MAX_PODS + 1]    = {0};
+uint8_t       podAssignedColor[MAX_PODS + 1]  = {0};
+uint8_t       podAssignedPlayer[MAX_PODS + 1] = {0};
+bool          podIsDecoy[MAX_PODS + 1]        = {false};
+unsigned long podLitTimeMs[MAX_PODS + 1]      = {0};
 
 // Generator numerów sekwencyjnych komend (1..255, 0 omijane)
 uint8_t nextMasterSeq = 1;
@@ -267,6 +275,7 @@ void resetPodTracking() {
   memset(podIsLit, 0, sizeof(podIsLit));
   memset(podExpectedSeq, 0, sizeof(podExpectedSeq));
   memset(podAssignedColor, 0, sizeof(podAssignedColor));
+  memset(podAssignedPlayer, 0, sizeof(podAssignedPlayer));
   memset(podIsDecoy, 0, sizeof(podIsDecoy));
   memset(podLitTimeMs, 0, sizeof(podLitTimeMs));
 }
@@ -346,11 +355,11 @@ void flushEventQueue() {
  *   [5..6]  SCORE_1    (int16_t BE)
  *   [7..8]  SCORE_2    (int16_t BE)
  */
-void sendBleNotify(uint8_t eventId, uint8_t podId, uint16_t value, uint8_t playerId) {
+void sendBleNotifyRaw(uint8_t eventId, uint8_t podId, uint16_t value, uint8_t playerId, int16_t s1Val, int16_t s2Val) {
   if (!bleConnected || !pTxCharacteristic) return;
 
-  uint16_t s1 = (uint16_t)score1;
-  uint16_t s2 = (uint16_t)score2;
+  uint16_t s1 = (uint16_t)s1Val;
+  uint16_t s2 = (uint16_t)s2Val;
 
   uint8_t data[9];
   data[0] = eventId;
@@ -367,7 +376,29 @@ void sendBleNotify(uint8_t eventId, uint8_t podId, uint16_t value, uint8_t playe
   pTxCharacteristic->notify();
 }
 
+void sendBleNotify(uint8_t eventId, uint8_t podId, uint16_t value, uint8_t playerId) {
+  sendBleNotifyRaw(eventId, podId, value, playerId, score1, score2);
+}
+
 void sendGameOverNotify() {
+  if (gameMode == MODE_COLOR_PARTY && partyPlayerCount >= 2) {
+    int16_t bestScore = -32768;
+    uint8_t winner    = 0;
+    uint8_t tieCount  = 0;
+    for (uint8_t p = 1; p <= partyPlayerCount; p++) {
+      if (partyScores[p] > bestScore) {
+        bestScore = partyScores[p];
+        winner    = p;
+        tieCount  = 1;
+      } else if (partyScores[p] == bestScore) {
+        tieCount++;
+      }
+    }
+    if (tieCount > 1) winner = 0;  // Remis na 1. miejscu
+    sendBleNotifyRaw(BLE_GAME_OVER, 0, 0, winner, bestScore, (int16_t)totalHits);
+    return;
+  }
+
   uint8_t winner = 0;
   if (isMultiplayerGame()) {
     if (score1 > score2) winner = 1;
@@ -1198,6 +1229,149 @@ void runSpeedRamp() {
   }
 }
 
+/* ---------------------------------------------------------------------------
+ *  TRYB 6: WYŚCIG KOLORÓW (Color Party — 2 do 6 graczy)
+ *
+ *  gameColors przechowuje liczbę graczy (2..6). Minimalna liczba podów = liczba graczy.
+ *  Każdy gracz ma własny unikalny kolor z PARTY_COLORS[0..5].
+ *  Jednocześnie może świecić do numPlayers podów (każdy gracz ma aktywny kolor,
+ *  losowo przeskakujący po wolnych podach po trafieniu lub upływie timeoutu).
+ *  Wygrywa gracz z największą liczbą trafień swojego koloru po upływie czasu gry.
+ * --------------------------------------------------------------------------- */
+void runColorParty() {
+  uint8_t numPlayers = gameColors;
+  if (numPlayers < 2) numPlayers = 2;
+  if (numPlayers > MAX_PARTY_PLAYERS) numPlayers = MAX_PARTY_PLAYERS;
+  partyPlayerCount = numPlayers;
+
+  Serial.printf("[GRA] Tryb: Color Party (%u graczy, %u podów)\n", numPlayers, numActivePods);
+
+  if (numActivePods < numPlayers) {
+    Serial.println("[GRA] Za mało podów dla wybranej liczby graczy!");
+    return;
+  }
+
+  unsigned long gameStartMs   = millis();
+  uint16_t      colorDuration = (gameTimeout >= 300) ? gameTimeout : 2000;
+  uint16_t      minGap        = (gameDelMin > 0) ? gameDelMin : 200;
+  uint16_t      maxGap        = (gameDelMax >= minGap) ? gameDelMax : (minGap + 300);
+
+  uint8_t       playerLitCount[MAX_PARTY_PLAYERS + 1] = {0};
+  unsigned long podReadyAtMs[MAX_PODS + 1]            = {0};
+  unsigned long lastSpawnMs                           = 0;
+
+  // Rozłóż startowe zapalenia co 80 ms (ograniczenie kolizji NRF24)
+  unsigned long initNow = millis();
+  for (uint8_t i = 0; i < numActivePods; i++) {
+    podReadyAtMs[activePods[i]] = initNow + (unsigned long)i * 80UL;
+  }
+
+  auto countTotalLit = [&]() -> uint8_t {
+    uint8_t lit = 0;
+    for (uint8_t i = 0; i < numActivePods; i++) {
+      if (podIsLit[activePods[i]]) lit++;
+    }
+    return lit;
+  };
+
+  auto pickFairPlayer = [&]() -> uint8_t {
+    // Preferuj graczy, którzy aktualnie nie mają żadnego zapalonego poda
+    uint8_t candidates[MAX_PARTY_PLAYERS];
+    uint8_t count = 0;
+    for (uint8_t p = 1; p <= numPlayers; p++) {
+      if (playerLitCount[p] == 0) {
+        candidates[count++] = p;
+      }
+    }
+    if (count > 0) {
+      return candidates[hwRandom(0, count - 1)];
+    }
+    return (uint8_t)hwRandom(1, numPlayers);
+  };
+
+  while (true) {
+    if (checkStopRequest()) break;
+    if (checkGameLimits(gameStartMs)) break;
+
+    unsigned long now = millis();
+
+    // --- Przetwarzanie zdarzeń od podów ---
+    SlavePacket evt;
+    while (xQueueReceive(xQueueGameEvents, &evt, 0) == pdTRUE) {
+      if (!acceptPodEvent(evt)) continue;
+
+      uint8_t owner = podAssignedPlayer[evt.slaveId];
+      podAssignedPlayer[evt.slaveId] = 0;
+      if (owner >= 1 && owner <= numPlayers && playerLitCount[owner] > 0) {
+        playerLitCount[owner]--;
+      }
+
+      if (evt.eventId == EVT_HIT && owner >= 1 && owner <= numPlayers) {
+        totalHits++;
+        partyScores[owner]++;
+        sendBleNotifyRaw(BLE_HIT, evt.slaveId, evt.reactionTime, owner,
+                         partyScores[owner], (int16_t)totalHits);
+      } else if (evt.eventId == EVT_MISS && owner >= 1 && owner <= numPlayers) {
+        totalMisses++;
+        sendBleNotifyRaw(BLE_MISS, evt.slaveId, 0, owner,
+                         partyScores[owner], (int16_t)totalHits);
+      }
+
+      podReadyAtMs[evt.slaveId] = millis() + hwRandom(minGap, maxGap);
+    }
+
+    // --- Safety timeout dla każdego zapalonego poda ---
+    now = millis();
+    unsigned long safetyLimit = (unsigned long)colorDuration + SAFETY_EXTRA_MS;
+    for (uint8_t i = 0; i < numActivePods; i++) {
+      uint8_t pid = activePods[i];
+      if (podIsLit[pid] && (now - podLitTimeMs[pid]) >= safetyLimit) {
+        podIsLit[pid]       = false;
+        podExpectedSeq[pid] = 0;
+
+        uint8_t owner = podAssignedPlayer[pid];
+        podAssignedPlayer[pid] = 0;
+        if (owner >= 1 && owner <= numPlayers && playerLitCount[owner] > 0) {
+          playerLitCount[owner]--;
+        }
+
+        totalMisses++;
+        if (owner >= 1 && owner <= numPlayers) {
+          sendBleNotifyRaw(BLE_MISS, pid, 0, owner,
+                           partyScores[owner], (int16_t)totalHits);
+        }
+        podReadyAtMs[pid] = now + hwRandom(minGap, maxGap);
+        Serial.printf("[GRA] Color Party safety timeout poda %u\n", pid);
+      }
+    }
+
+    // --- Zapalaj pody aż do limitu numPlayers (z min. 40ms odstępem między pakietami NRF) ---
+    if (countTotalLit() < numPlayers && (now - lastSpawnMs) >= 40) {
+      uint8_t readyPods[MAX_PODS];
+      uint8_t numReady = 0;
+      for (uint8_t i = 0; i < numActivePods; i++) {
+        uint8_t pid = activePods[i];
+        if (!podIsLit[pid] && (long)(now - podReadyAtMs[pid]) >= 0) {
+          readyPods[numReady++] = pid;
+        }
+      }
+
+      if (numReady > 0) {
+        uint8_t pod    = readyPods[hwRandom(0, numReady - 1)];
+        uint8_t player = pickFairPlayer();
+        uint8_t color  = PARTY_COLORS[player - 1];
+
+        podAssignedPlayer[pod] = player;
+        playerLitCount[player]++;
+        lightPod(pod, color, colorDuration, false);
+        lastSpawnMs = now;
+      }
+    }
+
+    SAFE_DELAY_MS(5);
+  }
+}
+
 /* ===========================================================================
  *  SEKCJA 13: ZADANIE FreeRTOS — SILNIK GRY (Główna Maszyna Stanów)
  * =========================================================================== */
@@ -1248,10 +1422,12 @@ void taskGameEngine(void *param) {
       continue;
     }
 
-    score1      = 0;
-    score2      = 0;
-    totalHits   = 0;
-    totalMisses = 0;
+    score1           = 0;
+    score2           = 0;
+    partyPlayerCount = 0;
+    memset(partyScores, 0, sizeof(partyScores));
+    totalHits        = 0;
+    totalMisses      = 0;
     allPodsOff();
     SAFE_DELAY_MS(80);
     flushEventQueue();
@@ -1262,11 +1438,12 @@ void taskGameEngine(void *param) {
     gameState = STATE_RUNNING;
 
     switch (gameMode) {
-      case MODE_RANDOM:     runRandomStrike(); break;
-      case MODE_SEQUENCE:   runSequence();     break;
-      case MODE_HOME_BASE:  runHomeBase();     break;
-      case MODE_DUEL_ZONES: runDuelZones();    break;
-      case MODE_SPEED_RAMP: runSpeedRamp();    break;
+      case MODE_RANDOM:      runRandomStrike(); break;
+      case MODE_SEQUENCE:    runSequence();     break;
+      case MODE_HOME_BASE:   runHomeBase();     break;
+      case MODE_DUEL_ZONES:  runDuelZones();    break;
+      case MODE_SPEED_RAMP:  runSpeedRamp();    break;
+      case MODE_COLOR_PARTY: runColorParty();   break;
       default:
         Serial.printf("[ENGINE] Nieznany tryb gry: %u\n", gameMode);
         break;

@@ -31,7 +31,7 @@ async function handleStop(): Promise<void> {
 </script>
 
 <template>
-  <div class="flex flex-col items-center justify-center min-h-screen bg-base-100 px-4 pt-safe pb-safe">
+  <div class="flex flex-col items-center justify-center min-h-screen bg-base-100 px-4 py-6 pt-safe pb-safe">
     <!-- Nazwa trybu -->
     <div class="text-sm font-bold uppercase tracking-widest opacity-40 mb-2 animate-fade-in-up">
       {{ gameStore.gameModeName }}
@@ -95,29 +95,32 @@ async function handleStop(): Promise<void> {
       </div>
     </div>
 
-    <!-- Punktacja Multiplayer (dynamiczne kolory graczy + wyniki na żywo z Mastera) -->
-    <div v-else class="stats shadow w-full max-w-md mt-8 border-t-4 border-base-300 animate-fade-in-up">
+    <!-- Punktacja Multiplayer (2 do 6 graczy — dynamiczne kolory i wyniki z Mastera) -->
+    <div
+      v-else
+      class="grid gap-3 w-full max-w-md mt-7 animate-fade-in-up"
+      :class="gameStore.playerCount === 2 ? 'grid-cols-2' : gameStore.playerCount === 4 ? 'grid-cols-2' : 'grid-cols-2 sm:grid-cols-3'"
+    >
       <div
-        class="stat place-items-center border-r-4 bg-base-200"
-        :class="gameStore.player1Color.borderClass"
+        v-for="pid in gameStore.activePlayerIds"
+        :key="pid"
+        class="rounded-2xl bg-base-200 p-3.5 text-center shadow-lg border-t-4"
+        :class="gameStore.getPlayerColorMeta(pid).borderClass"
       >
-        <div class="stat-title font-bold uppercase text-xs" :class="gameStore.player1Color.textClass">
-          Gracz 1 ({{ gameStore.player1Color.name }})
+        <div class="flex items-center justify-center gap-1.5">
+          <span
+            class="w-2.5 h-2.5 rounded-full shrink-0"
+            :class="gameStore.getPlayerColorMeta(pid).dotClass"
+          ></span>
+          <span
+            class="font-bold uppercase text-xs truncate"
+            :class="gameStore.getPlayerColorMeta(pid).textClass"
+          >
+            G{{ pid }} • {{ gameStore.getPlayerColorMeta(pid).name }}
+          </span>
         </div>
-        <div class="stat-value text-5xl text-white tabular-nums">
-          {{ gameStore.playerScores[1] }}
-        </div>
-      </div>
-
-      <div
-        class="stat place-items-center border-r-4 bg-base-200"
-        :class="gameStore.player2Color.borderClass"
-      >
-        <div class="stat-title font-bold uppercase text-xs" :class="gameStore.player2Color.textClass">
-          Gracz 2 ({{ gameStore.player2Color.name }})
-        </div>
-        <div class="stat-value text-5xl text-white tabular-nums">
-          {{ gameStore.playerScores[2] }}
+        <div class="text-4xl font-black text-white tabular-nums mt-1">
+          {{ gameStore.playerScores[pid] ?? 0 }}
         </div>
       </div>
     </div>
@@ -125,7 +128,7 @@ async function handleStop(): Promise<void> {
     <!-- Przycisk STOP -->
     <button
       id="btn-stop-game"
-      class="btn btn-error btn-lg w-full max-w-sm mt-12 rounded-full text-lg font-bold shadow-lg shadow-error/20 active:scale-95 transition-transform"
+      class="btn btn-error btn-lg w-full max-w-sm mt-10 rounded-full text-lg font-bold shadow-lg shadow-error/20 active:scale-95 transition-transform"
       @click="handleStop"
     >
       ⏹ ZATRZYMAJ
@@ -134,7 +137,7 @@ async function handleStop(): Promise<void> {
     <!-- Ostatni czas reakcji -->
     <div
       v-if="gameStore.reactionTimes.length > 0"
-      class="mt-6 text-center opacity-50"
+      class="mt-5 text-center opacity-50"
     >
       <span class="text-xs uppercase tracking-wider">Ostatnia reakcja: </span>
       <span class="font-bold text-sm text-accent tabular-nums">

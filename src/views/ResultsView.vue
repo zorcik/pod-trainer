@@ -10,10 +10,18 @@ const bleStore = useBleStore();
 
 const winnerLabel = computed(() => {
   if (!gameStore.isMultiplayer) return '';
-  if (gameStore.playerScores[1] > gameStore.playerScores[2]) return 'Wygrywa Gracz 1!';
-  if (gameStore.playerScores[2] > gameStore.playerScores[1]) return 'Wygrywa Gracz 2!';
-  return 'Remis!';
+  const ranked = gameStore.rankedPlayers;
+  if (ranked.length < 2) return 'Trening Zakończony!';
+  if (ranked[0].score === ranked[1].score) return 'Remis!';
+  return `Wygrywa Gracz ${ranked[0].playerId} (${ranked[0].color.name})!`;
 });
+
+function medalForRank(rank: number): string {
+  if (rank === 1) return '🥇';
+  if (rank === 2) return '🥈';
+  if (rank === 3) return '🥉';
+  return `${rank}.`;
+}
 
 onMounted(() => {
   if (!gameStore.hasFinishedGame && gameStore.hits === 0 && gameStore.misses === 0) {
@@ -41,7 +49,7 @@ function handleBackToMenu(): void {
   <div class="flex flex-col items-center p-6 min-h-screen bg-base-100 pt-safe pb-safe">
     <div class="text-center mt-6 animate-fade-in-up">
       <div class="text-5xl mb-3">🏆</div>
-      <h1 class="text-3xl font-black text-primary tracking-tight">
+      <h1 class="text-2xl sm:text-3xl font-black text-primary tracking-tight">
         {{ gameStore.isMultiplayer ? winnerLabel : 'Trening Zakończony!' }}
       </h1>
       <p class="text-sm opacity-50 mt-2">{{ gameStore.gameModeName }}</p>
@@ -55,43 +63,39 @@ function handleBackToMenu(): void {
       Gra została przerwana z powodu utraty połączenia Bluetooth.
     </div>
 
-    <!-- Podsumowanie Multiplayer -->
+    <!-- Ranking Multiplayer (2 do 6 graczy) -->
     <div
       v-if="gameStore.isMultiplayer"
-      class="stats shadow-xl w-full max-w-sm mt-6 animate-fade-in-up delay-100"
+      class="flex flex-col gap-2.5 w-full max-w-sm mt-6 animate-fade-in-up delay-100"
     >
       <div
-        class="stat place-items-center bg-base-200 border-t-4"
-        :class="gameStore.player1Color.borderClass"
+        v-for="p in gameStore.rankedPlayers"
+        :key="p.playerId"
+        class="flex items-center justify-between rounded-2xl bg-base-200 px-4 py-3 shadow-lg border-l-4"
+        :class="p.color.borderClass"
       >
-        <div class="stat-title font-bold text-xs uppercase" :class="gameStore.player1Color.textClass">
-          Gracz 1
+        <div class="flex items-center gap-3">
+          <span class="text-xl font-black w-7 text-center">{{ medalForRank(p.rank) }}</span>
+          <div>
+            <div class="flex items-center gap-1.5">
+              <span class="w-2.5 h-2.5 rounded-full" :class="p.color.dotClass"></span>
+              <span class="font-bold text-sm" :class="p.color.textClass">
+                Gracz {{ p.playerId }} ({{ p.color.name }})
+              </span>
+            </div>
+            <div class="text-xs opacity-50 mt-0.5">
+              śr. reakcja: {{ p.avgReaction > 0 ? `${p.avgReaction} ms` : '—' }}
+            </div>
+          </div>
         </div>
-        <div class="stat-value text-4xl text-white tabular-nums">
-          {{ gameStore.playerScores[1] }}
-        </div>
-        <div class="stat-desc mt-1">
-          śr. {{ gameStore.getPlayerAvgReaction(1) }} ms
-        </div>
-      </div>
-
-      <div
-        class="stat place-items-center bg-base-200 border-t-4"
-        :class="gameStore.player2Color.borderClass"
-      >
-        <div class="stat-title font-bold text-xs uppercase" :class="gameStore.player2Color.textClass">
-          Gracz 2
-        </div>
-        <div class="stat-value text-4xl text-white tabular-nums">
-          {{ gameStore.playerScores[2] }}
-        </div>
-        <div class="stat-desc mt-1">
-          śr. {{ gameStore.getPlayerAvgReaction(2) }} ms
+        <div class="text-right">
+          <div class="text-3xl font-black text-white tabular-nums">{{ p.score }}</div>
+          <div class="text-[10px] uppercase opacity-40">trafień</div>
         </div>
       </div>
     </div>
 
-    <!-- Karty statystyk -->
+    <!-- Karty statystyk ogólnych -->
     <div class="stats stats-vertical shadow-xl w-full max-w-sm mt-6 animate-fade-in-up delay-100">
       <div v-if="!gameStore.isMultiplayer" class="stat bg-base-200">
         <div class="stat-title text-xs uppercase tracking-wider opacity-60">

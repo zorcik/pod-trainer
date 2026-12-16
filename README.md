@@ -27,7 +27,7 @@
 
 | Plik | Opis |
 |------|------|
-| [`arduino/pod_master/pod_master.ino`](arduino/pod_master/pod_master.ino) | Firmware Mastera v2.0 — FreeRTOS, BLE NUS (9B notyfikacje), NRF24 z deduplikacją `seqId`, 5 trybów silnika gry |
+| [`arduino/pod_master/pod_master.ino`](arduino/pod_master/pod_master.ino) | Firmware Mastera v2.0 — FreeRTOS, BLE NUS (9B notyfikacje), NRF24 z deduplikacją `seqId`, 6 trybów silnika gry |
 | [`arduino/pod_slave/pod_slave.ino`](arduino/pod_slave/pod_slave.ino) | Firmware Slave'a v2.0 — NRF24 z deduplikacją `seqId`, programowy debouncing 30 ms + anti-hold, nieblokujący PING |
 
 > ⚠️ **Przed flashowaniem Slave'a** zmień `#define SLAVE_ID 2` w `arduino/pod_slave/pod_slave.ino` na unikalne ID z zakresu `2–16`.
@@ -53,7 +53,7 @@ Wszystkie piny są zdefiniowane makrami `#define PIN_*` w **dwóch plikach** (id
 
 ---
 
-## 🎮 Tryby gry (8 grywalnych scenariuszy)
+## 🎮 Tryby gry (9 grywalnych scenariuszy)
 
 ### Singleplayer
 | Tryb | Silnik | Mechanika |
@@ -65,9 +65,10 @@ Wszystkie piny są zdefiniowane makrami `#define PIN_*` w **dwóch plikach** (id
 | 🏋️ **Iron Man** | `MODE_RANDOM + PENALTY` | Do limitu punktów, pudło odejmuje 1 pkt |
 | 🧠 **Simon Says** | `MODE_SEQUENCE` | Rosnąca sekwencja pamięciowa |
 
-### Multiplayer (2 graczy)
+### Multiplayer (2–6 graczy)
 | Tryb | Silnik | Mechanika |
 |------|--------|-----------|
+| 🌈 **Wyścig Kolorów** | `MODE_COLOR_PARTY` | **2–6 graczy**, każdy ma własny kolor (min. podów = liczba graczy), wygrywa najwięcej trafień |
 | ⚔️ **Strefa 1v1** | `MODE_DUEL_ZONES` | Dwie rozłączne strefy (po połowie podów), niezależne tempo P1 vs P2 |
 | 💥 **Gorączka Duo** | `MODE_RANDOM + MULTI_LIGHT` | Wiele podów jednocześnie w kolorach obu graczy |
 

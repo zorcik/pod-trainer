@@ -4,6 +4,9 @@ import { useRouter } from 'vue-router';
 import {
   useGameStore,
   MODE_SPEED_RAMP,
+  MODE_COLOR_PARTY,
+  PARTY_COLOR_CODES,
+  getColorMeta,
   type GamePreset,
   type GameConfig,
 } from '../stores/useGameStore';
@@ -13,7 +16,7 @@ const router = useRouter();
 const gameStore = useGameStore();
 const bleStore = useBleStore();
 
-const activeFilter = ref<'all' | '1p' | '2p'>('all');
+const activeFilter = ref<'all' | '1p' | 'mp'>('all');
 const selectedGame = ref<GamePreset | null>(null);
 const configModal = ref<HTMLDialogElement | null>(null);
 const isLaunching = ref(false);
@@ -31,23 +34,60 @@ const editConfig = reactive<GameConfig>({
   flags: 0x00,
 });
 
+const isColorParty = computed(() => editConfig.mode === MODE_COLOR_PARTY);
+
+const effectiveMinPods = computed(() => {
+  if (!selectedGame.value) return 2;
+  if (isColorParty.value) {
+    return Math.max(2, Math.min(6, editConfig.colors));
+  }
+  return selectedGame.value.minPods;
+});
+
+const partyPlayerPreview = computed(() => {
+  const count = Math.max(2, Math.min(6, editConfig.colors));
+  return Array.from({ length: count }, (_, idx) => ({
+    playerId: idx + 1,
+    color: getColorMeta(PARTY_COLOR_CODES[idx]),
+  }));
+});
+
 const filteredPresets = computed(() => {
   if (activeFilter.value === '1p') {
-    return gameStore.GAME_PRESETS.filter((p) => p.players === 1);
+    return gameStore.GAME_PRESETS.filter((p) => p.maxPlayers === 1);
   }
-  if (activeFilter.value === '2p') {
-    return gameStore.GAME_PRESETS.filter((p) => p.players === 2);
+  if (activeFilter.value === 'mp') {
+    return gameStore.GAME_PRESETS.filter((p) => p.maxPlayers > 1);
   }
   return gameStore.GAME_PRESETS;
 });
+
+function formatPlayersBadge(preset: GamePreset): string {
+  if (preset.maxPlayers === 1) return '1 Gracz';
+  if (preset.minPlayers === preset.maxPlayers) return `${preset.maxPlayers} Graczy`;
+  return `${preset.minPlayers}–${preset.maxPlayers} Graczy`;
+}
+
+function selectPartyPlayers(count: number): void {
+  editConfig.colors = count;
+  if (editConfig.podCount < count) {
+    editConfig.podCount = count;
+  }
+}
 
 function openConfig(preset: GamePreset): void {
   errorMsg.value = '';
   selectedGame.value = preset;
 
   Object.assign(editConfig, preset.config);
-  // Użyj globalnej liczby podów z SetupView, ale nie mniej niż wymagane minimum gry
-  editConfig.podCount = Math.max(preset.minPods, bleStore.configuredPodCount);
+  if (preset.config.mode === MODE_COLOR_PARTY) {
+    // Domyślna liczba graczy nie przekracza posiadanych podów (min. 2, max. 6)
+    const defaultPlayers = Math.max(2, Math.min(6, bleStore.configuredPodCount, preset.config.colors));
+    editConfig.colors = defaultPlayers;
+    editConfig.podCount = Math.max(defaultPlayers, bleStore.configuredPodCount);
+  } else {
+    editConfig.podCount = Math.max(preset.minPods, bleStore.configuredPodCount);
+  }
 
   nextTick(() => {
     configModal.value?.showModal();
@@ -64,8 +104,8 @@ async function launchGame(): Promise<void> {
     return;
   }
 
-  if (selectedGame.value && editConfig.podCount < selectedGame.value.minPods) {
-    errorMsg.value = `Ten tryb wymaga minimum ${selectedGame.value.minPods} podów.`;
+  if (editConfig.podCount < effectiveMinPods.value) {
+    errorMsg.value = `Ten tryb wymaga minimum ${effectiveMinPods.value} podów.`;
     return;
   }
 
@@ -112,10 +152,10 @@ async function launchGame(): Promise<void> {
       </button>
       <button
         class="btn btn-sm join-item flex-1"
-        :class="activeFilter === '2p' ? 'btn-primary' : 'btn-ghost bg-base-200'"
-        @click="activeFilter = '2p'"
+        :class="activeFilter === 'mp' ? 'btn-primary' : 'btn-ghost bg-base-200'"
+        @click="activeFilter = 'mp'"
       >
-        2 Graczy
+        Wielu graczy
       </button>
     </div>
 
@@ -137,9 +177,9 @@ async function launchGame(): Promise<void> {
               </div>
               <div
                 class="badge badge-outline font-semibold text-xs"
-                :class="preset.players === 1 ? 'badge-info' : 'badge-warning'"
+                :class="preset.maxPlayers === 1 ? 'badge-info' : 'badge-warning'"
               >
-                {{ preset.players === 1 ? '1 Gracz' : '2 Graczy' }}
+                {{ formatPlayersBadge(preset) }}
               </div>
             </div>
           </div>
@@ -152,7 +192,9 @@ async function launchGame(): Promise<void> {
           <p class="text-xs opacity-45 mt-1 leading-relaxed">{{ preset.description }}</p>
 
           <div class="card-actions items-center justify-between mt-3">
-            <span class="text-[11px] opacity-40">min. {{ preset.minPods }} pody</span>
+            <span class="text-[11px] opacity-40">
+              {{ preset.config.mode === MODE_COLOR_PARTY ? 'min. = liczba graczy' : `min. ${preset.minPods} pody` }}
+            </span>
             <button class="btn btn-primary btn-sm" @click.stop="openConfig(preset)">
               Konfiguruj
             </button>
@@ -179,6 +221,55 @@ async function launchGame(): Promise<void> {
         </div>
 
         <div class="space-y-5">
+          <!-- KROK 1 dla Wyścigu Kolorów: Wybór liczby graczy (2–6) i podgląd kolorów -->
+          <div v-if="isColorParty">
+            <label class="label">
+              <span class="text-sm font-medium">Liczba graczy</span>
+              <span class="text-sm font-bold text-emerald-400">{{ editConfig.colors }} graczy</span>
+            </label>
+            <div class="grid grid-cols-5 gap-2">
+              <button
+                v-for="n in [2, 3, 4, 5, 6]"
+                :key="n"
+                type="button"
+                class="btn btn-sm font-bold"
+                :class="editConfig.colors === n ? 'btn-primary' : 'btn-outline border-base-300'"
+                @click="selectPartyPlayers(n)"
+              >
+                {{ n }}
+              </button>
+            </div>
+            <!-- Podgląd przypisanych kolorów graczy -->
+            <div class="flex flex-wrap gap-1.5 mt-3">
+              <div
+                v-for="p in partyPlayerPreview"
+                :key="p.playerId"
+                class="badge badge-sm gap-1.5 py-2.5 px-2.5 bg-base-300 border-0"
+              >
+                <span class="w-2.5 h-2.5 rounded-full" :class="p.color.dotClass"></span>
+                <span class="text-[11px] font-semibold">G{{ p.playerId }}: {{ p.color.name }}</span>
+              </div>
+            </div>
+          </div>
+
+          <!-- Liczba podów -->
+          <div>
+            <label class="label">
+              <span class="text-sm font-medium">Liczba podów</span>
+              <span class="text-sm font-bold text-info">
+                {{ editConfig.podCount }} (min. {{ effectiveMinPods }})
+              </span>
+            </label>
+            <input
+              type="range"
+              :min="effectiveMinPods"
+              :max="16"
+              :step="1"
+              v-model.number="editConfig.podCount"
+              class="range range-info range-sm"
+            />
+          </div>
+
           <!-- Czas gry -->
           <div v-if="editConfig.timeLim > 0">
             <label class="label">
@@ -233,42 +324,34 @@ async function launchGame(): Promise<void> {
             />
           </div>
 
-          <!-- Trudność (timeout) -->
+          <!-- Czas wyświetlania koloru (sekundy dla Color Party, ms dla pozostałych) -->
           <div v-if="editConfig.timeout > 0">
             <label class="label">
               <span class="text-sm font-medium">
-                {{ editConfig.mode === MODE_SPEED_RAMP ? 'Początkowy czas na reakcję' : 'Czas na reakcję (trudność)' }}
+                {{
+                  isColorParty
+                    ? 'Czas wyświetlania koloru'
+                    : editConfig.mode === MODE_SPEED_RAMP
+                      ? 'Początkowy czas na reakcję'
+                      : 'Czas na reakcję (trudność)'
+                }}
               </span>
-              <span class="text-sm font-bold text-accent">{{ editConfig.timeout }}ms</span>
+              <span class="text-sm font-bold text-accent">
+                {{ isColorParty ? `${(editConfig.timeout / 1000).toFixed(1)} s` : `${editConfig.timeout}ms` }}
+              </span>
             </label>
             <input
               type="range"
-              :min="300"
-              :max="3000"
-              :step="100"
+              :min="isColorParty ? 1000 : 300"
+              :max="isColorParty ? 5000 : 3000"
+              :step="isColorParty ? 500 : 100"
               v-model.number="editConfig.timeout"
               class="range range-accent range-sm"
             />
             <div class="flex justify-between text-[10px] text-base-content/40 px-1 mt-1">
-              <span>Trudne</span>
-              <span>Łatwe</span>
+              <span>{{ isColorParty ? '1.0 s' : 'Trudne' }}</span>
+              <span>{{ isColorParty ? '5.0 s' : 'Łatwe' }}</span>
             </div>
-          </div>
-
-          <!-- Liczba podów -->
-          <div>
-            <label class="label">
-              <span class="text-sm font-medium">Liczba podów</span>
-              <span class="text-sm font-bold text-info">{{ editConfig.podCount }}</span>
-            </label>
-            <input
-              type="range"
-              :min="selectedGame.minPods"
-              :max="16"
-              :step="1"
-              v-model.number="editConfig.podCount"
-              class="range range-info range-sm"
-            />
           </div>
         </div>
 
