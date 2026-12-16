@@ -20,7 +20,7 @@ Konfiguracja pinów jest **identyczna dla Mastera i wszystkich Slave'ów** (wszy
 >
 > Poza tymi dwoma blokami numery GPIO nie występują nigdzie indziej w projekcie (SPI, RF24, LED i przycisk korzystają wyłącznie z makr `PIN_*`).
 
-| Komponent | Makro w kodzie | Pin (PCB v1.1) | Opis / Stan aktywny |
+| Komponent | Makro w kodzie | Pin (PCB v2.0) | Opis / Stan aktywny |
 | :--- | :--- | :--- | :--- |
 | NRF24 MISO | `PIN_NRF_MISO` | `GPIO3` | SPI MISO |
 | NRF24 MOSI | `PIN_NRF_MOSI` | `GPIO4` | SPI MOSI |
