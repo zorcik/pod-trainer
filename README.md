@@ -46,8 +46,8 @@ Wszystkie piny są zdefiniowane makrami `#define PIN_*` w **dwóch plikach** (id
 | `PIN_NRF_SCK` | `GPIO1` | SPI SCK → NRF24 |
 | `PIN_NRF_CSN` | `GPIO0` | NRF24 CSN |
 | `PIN_NRF_CE` | `GPIO7` | NRF24 CE |
-| `PIN_LED_R` | `GPIO5` | LED Czerwona (HIGH = ON) |
-| `PIN_LED_G` | `GPIO6` | LED Zielona (HIGH = ON) |
+| `PIN_LED_R` | `GPIO6` | LED Czerwona (HIGH = ON) |
+| `PIN_LED_G` | `GPIO5` | LED Zielona (HIGH = ON) |
 | `PIN_LED_B` | `GPIO10` | LED Niebieska (HIGH = ON) |
 | `PIN_SWITCH` | `GPIO20` | Przycisk (aktywny LOW, programowy debounce 30 ms) |
 

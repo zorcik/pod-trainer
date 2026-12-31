@@ -1546,11 +1546,13 @@ void setup() {
   }
 
   radio.setChannel(NRF_CHANNEL);
-  radio.setPALevel(RF24_PA_LOW);           // Bezpieczna moc bez pików prądowych na klonach THT
-  radio.setDataRate(RF24_1MBPS);           // 1 Mbps — obsługiwane w 100% przez wszystkie klony
+  radio.setPALevel(RF24_PA_MAX);           // Maksymalna moc 0 dBm (+12 dB względem PA_LOW!)
+  if (!radio.setDataRate(RF24_250KBPS)) {  // Najwyższa czułość -94 dBm (+9 dB względem 1 Mbps!)
+    radio.setDataRate(RF24_1MBPS);
+  }
   radio.setAutoAck(true);                  // Sprzętowe Enhanced ShockBurst
   radio.disableDynamicPayloads();
-  radio.setRetries(5, 10);                 // 1500 us × 10 prób sprzętowych
+  radio.setRetries(6, 15);                 // 1750 us × 15 prób sprzętowych (optymalne dla 250 kbps)
   radio.setCRCLength(RF24_CRC_16);
   radio.setPayloadSize(NRF_PAYLOAD_SIZE);  // Stałe 6 B
   uint8_t initTxAddr[5];
