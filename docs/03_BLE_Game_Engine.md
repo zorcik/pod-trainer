@@ -11,7 +11,7 @@ Master realizuje całą logikę gry (5 trybów) w niezależnym zadaniu `taskGame
 ## 3. Zunifikowany Schemat Gry (`GameSchema`, App → Master, 16 bajtów, Little-Endian)
 | Bajt | Parametr | Typ | Opis |
 | :--- | :--- | :--- | :--- |
-| 0 | `CMD_ID` | `uint8_t` | `0x10` = Ping, `0x11` = Start gry, `0x12` = Stop |
+| 0 | `CMD_ID` | `uint8_t` | `0x10` = Ping, `0x11` = Start gry, `0x12` = Stop, `0x13` = Test koloru LED (`MODE`=pod `0–16`, `COLORS`=`0–7`, `TIMEOUT`=ms) |
 | 1 | `MODE` | `uint8_t` | `1`=Random/Decoy, `2`=Sequence, `3`=HomeBase, `4`=DuelZones, `5`=SpeedRamp, `6`=ColorParty (2–6P) |
 | 2–3 | `PODS` | `uint16_t` | Maska bitowa aktywnych podów (Bit 0 = ID 1 .. Bit 15 = ID 16) |
 | 4–5 | `TIME_LIM` | `uint16_t` | Limit czasu gry w sekundach (`0` = bez limitu) |

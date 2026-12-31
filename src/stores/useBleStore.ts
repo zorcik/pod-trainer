@@ -148,6 +148,27 @@ export const useBleStore = defineStore('ble', () => {
     await BLEService.write(deviceId.value, new Uint8Array(buffer));
   }
 
+  /**
+   * Wyślij komendę testu koloru LED (CMD 0x13).
+   * @param podId 0 = wszystkie pody, 1 = Master, 2..16 = konkretny Slave
+   * @param colorMask 0 = Zgaś, 1..7 = maska RGB (bit0=R, bit1=G, bit2=B)
+   * @param timeoutMs 0 = świeci do wyłączenia/wciśnięcia przycisku, >0 = auto-off po ms
+   */
+  async function sendColorTest(
+    podId: number,
+    colorMask: number,
+    timeoutMs = 0
+  ): Promise<void> {
+    if (!deviceId.value) throw new Error('Brak połączenia BLE');
+    const buffer = new ArrayBuffer(16);
+    const view = new DataView(buffer);
+    view.setUint8(0, 0x13); // BLE_CMD_TEST_LED
+    view.setUint8(1, Math.max(0, Math.min(16, Math.round(podId))));
+    view.setUint16(8, Math.max(0, Math.min(65535, Math.round(timeoutMs))), true);
+    view.setUint8(14, colorMask & 0x07);
+    await BLEService.write(deviceId.value, new Uint8Array(buffer));
+  }
+
   async function startNotifications(callback: (dataView: DataView) => void): Promise<void> {
     if (!deviceId.value) throw new Error('Brak połączenia BLE');
     await BLEService.startNotifications(deviceId.value, callback);
@@ -175,6 +196,7 @@ export const useBleStore = defineStore('ble', () => {
     sendGameSchema,
     sendPing,
     sendStop,
+    sendColorTest,
     startNotifications,
     stopNotifications,
   };

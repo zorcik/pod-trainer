@@ -23,7 +23,7 @@
 #define SLAVE_ID  2
 
 /* ===========================================================================
- *  SEKCJA 1: DEFINICJE PINÓW (PCB v1.1 — bez pinów strapping ESP32-C3)
+ *  SEKCJA 1: DEFINICJE PINÓW (PCB v2.0 — bez pinów strapping ESP32-C3)
  *
  *  UWAGA: Po zmianie pinów w kolejnej rewizji PCB zaktualizuj poniższe #define
  *  w OBU plikach firmware:
@@ -32,12 +32,12 @@
  * =========================================================================== */
 #define PIN_NRF_MISO  3   // SPI MISO → NRF24L01
 #define PIN_NRF_MOSI  4   // SPI MOSI → NRF24L01
-#define PIN_NRF_SCK   1   // SPI Clock → NRF24L01 (zmiana z GPIO2 w PCB v1.1)
-#define PIN_NRF_CSN   0   // SPI Chip Select → NRF24L01 (zmiana z GPIO8 w PCB v1.1)
+#define PIN_NRF_SCK   1   // SPI Clock → NRF24L01 (zmiana z GPIO2 w PCB v2.0)
+#define PIN_NRF_CSN   0   // SPI Chip Select → NRF24L01 (zmiana z GPIO8 w PCB v2.0)
 #define PIN_NRF_CE    7   // Chip Enable → NRF24L01
 
-#define PIN_LED_R     5   // LED Czerwona  (HIGH = włączona)
-#define PIN_LED_G     6   // LED Zielona   (HIGH = włączona; zmiana z GPIO9 w PCB v1.1)
+#define PIN_LED_R     6   // LED Czerwona  (HIGH = włączona)
+#define PIN_LED_G     5   // LED Zielona   (HIGH = włączona; zmiana z GPIO9 w PCB v2.0)
 #define PIN_LED_B     10  // LED Niebieska (HIGH = włączona)
 
 #define PIN_SWITCH    20  // Przycisk — aktywny LOW (programowy debounce 30 ms)
@@ -45,13 +45,18 @@
 /* ===========================================================================
  *  SEKCJA 2: KONFIGURACJA NRF24L01 I DEBOUNCE
  * =========================================================================== */
-#define NRF_CHANNEL   108
-#define DEBOUNCE_MS   30
+#define NRF_CHANNEL      76
+#define NRF_PAYLOAD_SIZE 6
+#define NRF_SPI_SPEED    4000000
+#define DEBOUNCE_MS      30
 
-const uint8_t ADDR_FROM_MASTER[5] = {0xF0, 0xF0, 0xF0, 0xF0, 0xA1};
-const uint8_t ADDR_TO_MASTER[5]   = {0xF0, 0xF0, 0xF0, 0xF0, 0xB1};
+// Adresy 5-bajtowe (zgodne z pod_master.ino):
+//   Unikalny adres RX tego Slave'a: { 0x10 + SLAVE_ID, 0x35, 0xF0, 0xD3, 0xE7 }
+//   Adres TX do Mastera:            { 0x01, 0x35, 0xF0, 0xD3, 0xE7 }
+const uint8_t ADDR_SELF[5]      = {(uint8_t)(0x10 + SLAVE_ID), 0x35, 0xF0, 0xD3, 0xE7};
+const uint8_t ADDR_TO_MASTER[5] = {0x01, 0x35, 0xF0, 0xD3, 0xE7};
 
-RF24 radio(PIN_NRF_CE, PIN_NRF_CSN);
+RF24 radio(PIN_NRF_CE, PIN_NRF_CSN, NRF_SPI_SPEED);
 
 /* ===========================================================================
  *  SEKCJA 3: STAŁE I STRUKTURY PROTOKOŁU v2.0
@@ -77,7 +82,11 @@ struct __attribute__((packed)) SlavePacket {
   uint8_t  eventId;
   uint8_t  slaveId;
   uint16_t reactionTime;
+  uint8_t  reserved;
 };
+
+static_assert(sizeof(MasterPacket) == NRF_PAYLOAD_SIZE, "MasterPacket musi mieć 6 bajtów");
+static_assert(sizeof(SlavePacket)  == NRF_PAYLOAD_SIZE, "SlavePacket musi mieć 6 bajtów");
 
 /* ===========================================================================
  *  SEKCJA 4: STAN SLAVE'A
@@ -119,18 +128,22 @@ void sendResponse(uint8_t seqId, uint8_t eventId, uint16_t reactionTime) {
   pkt.eventId      = eventId;
   pkt.slaveId      = SLAVE_ID;
   pkt.reactionTime = reactionTime;
+  pkt.reserved     = 0;
 
   radio.stopListening();
 
-  // 3x retransmisja z tym samym seqId (Master deduplikuje po seqId)
-  // Losowy jitter (200-500 us) ogranicza kolizje między wieloma Slave'ami
-  for (uint8_t i = 0; i < 3; i++) {
-    radio.write(&pkt, sizeof(SlavePacket));
-    delayMicroseconds(200 + (esp_random() % 300));
+  // Sprzętowy AutoAck (10 prób w chipie) + do 2 ponowień z losowym jitterem w razie kolizji
+  unsigned long t0 = millis();
+  bool ack = false;
+  for (uint8_t i = 0; i < 3 && !ack; i++) {
+    ack = radio.write(&pkt, NRF_PAYLOAD_SIZE);
+    if (!ack && i < 2) delayMicroseconds(2000 + (esp_random() % 3000));
   }
+  unsigned long dt = millis() - t0;
 
   radio.startListening();
-  Serial.printf("[TX] SEQ=%u EVT=%u RT=%ums\n", seqId, eventId, reactionTime);
+  Serial.printf("[TX] SEQ=%u EVT=%u RT=%ums (ack=%s, dt=%lums)\n",
+                seqId, eventId, reactionTime, ack ? "OK" : "BRAK", dt);
 }
 
 /* ===========================================================================
@@ -169,18 +182,33 @@ void setup() {
   }
 
   radio.setChannel(NRF_CHANNEL);
-  radio.setPALevel(RF24_PA_MAX);
-  radio.setDataRate(RF24_1MBPS);
-  radio.setAutoAck(false);
-  radio.enableDynamicPayloads();
+  radio.setPALevel(RF24_PA_LOW);           // Bezpieczna moc bez pików prądowych na klonach THT
+  radio.setDataRate(RF24_1MBPS);           // 1 Mbps — obsługiwane w 100% przez wszystkie klony
+  radio.setAutoAck(true);                  // Sprzętowe Enhanced ShockBurst
+  radio.disableDynamicPayloads();
+  radio.setRetries(5, 10);                 // 1500 us × 10 prób sprzętowych
+  radio.setCRCLength(RF24_CRC_16);
+  radio.setPayloadSize(NRF_PAYLOAD_SIZE);  // Stałe 6 B
   radio.openWritingPipe(ADDR_TO_MASTER);
-  radio.openReadingPipe(1, ADDR_FROM_MASTER);
+  radio.openReadingPipe(1, ADDR_SELF);
   radio.startListening();
+  delay(50);
 
   setLed(0x02);
   delay(250);
   setLed(0x00);
-  Serial.printf("[INIT] Slave ID=%d gotowy (kanał=%d)\n", SLAVE_ID, NRF_CHANNEL);
+  Serial.printf("[INIT] Slave ID=%d gotowy (chip=%d pVar=%d ch=%d pw=%d rate=%d pa=%d crc=%d ack=1)\n",
+                SLAVE_ID,
+                radio.isChipConnected() ? 1 : 0,
+                radio.isPVariant() ? 1 : 0,
+                radio.getChannel(),
+                radio.getPayloadSize(),
+                (int)radio.getDataRate(),
+                (int)radio.getPALevel(),
+                (int)radio.getCRCLength());
+
+  // Krótki test łącza Slave → Master przy starcie (seqId=0 — Master tylko loguje, nie wpływa na grę)
+  sendResponse(0, EVT_HIT, 0);
 }
 
 /* ===========================================================================
@@ -209,16 +237,13 @@ void loop() {
     }
   }
 
-  // ═══ KROK 2: Odbiór pakietów NRF24 (z deduplikacją seqId) ═══
+  // ═══ KROK 2: Odbiór pakietów NRF24 (stały rozmiar 6 B + deduplikacja seqId) ═══
   while (radio.available()) {
-    uint8_t payloadSize = radio.getDynamicPayloadSize();
-    if (payloadSize != sizeof(MasterPacket)) {
-      radio.flush_rx();
-      break;
-    }
-
     MasterPacket pkt;
-    radio.read(&pkt, sizeof(MasterPacket));
+    radio.read(&pkt, NRF_PAYLOAD_SIZE);
+
+    Serial.printf("[RX RAW] SEQ=%u CMD=%u TARGET=%u COL=0x%02X T=%ums\n",
+                  pkt.seqId, pkt.cmdId, pkt.targetId, pkt.color, pkt.onTime);
 
     // Ignoruj pakiety dla innych podów (bez przerywania pętli loop!)
     if (pkt.targetId != 0 && pkt.targetId != SLAVE_ID) {
@@ -231,7 +256,7 @@ void loop() {
     }
     lastCmdSeqId = pkt.seqId;
 
-    Serial.printf("[RX] SEQ=%u CMD=%u TARGET=%u COL=0x%02X T=%ums\n",
+    Serial.printf("[RX OK] SEQ=%u CMD=%u TARGET=%u COL=0x%02X T=%ums\n",
                   pkt.seqId, pkt.cmdId, pkt.targetId, pkt.color, pkt.onTime);
 
     switch (pkt.cmdId) {

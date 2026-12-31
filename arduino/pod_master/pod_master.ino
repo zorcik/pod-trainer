@@ -22,7 +22,7 @@
 #include <BLE2902.h>
 
 /* ===========================================================================
- *  SEKCJA 1: DEFINICJE PINÓW (PCB v1.1 — bez pinów strapping ESP32-C3)
+ *  SEKCJA 1: DEFINICJE PINÓW (PCB v2.0 — bez pinów strapping ESP32-C3)
  *
  *  UWAGA: Po zmianie pinów w kolejnej rewizji PCB zaktualizuj poniższe #define
  *  w OBU plikach firmware:
@@ -31,12 +31,12 @@
  * =========================================================================== */
 #define PIN_NRF_MISO  3   // SPI MISO → NRF24L01
 #define PIN_NRF_MOSI  4   // SPI MOSI → NRF24L01
-#define PIN_NRF_SCK   1   // SPI Clock → NRF24L01 (zmiana z GPIO2 w PCB v1.1)
-#define PIN_NRF_CSN   0   // SPI Chip Select → NRF24L01 (zmiana z GPIO8 w PCB v1.1)
+#define PIN_NRF_SCK   1   // SPI Clock → NRF24L01 (zmiana z GPIO2 w PCB v2.0)
+#define PIN_NRF_CSN   0   // SPI Chip Select → NRF24L01 (zmiana z GPIO8 w PCB v2.0)
 #define PIN_NRF_CE    7   // Chip Enable → NRF24L01
 
-#define PIN_LED_R     5   // LED Czerwona  (HIGH = włączona)
-#define PIN_LED_G     6   // LED Zielona   (HIGH = włączona; zmiana z GPIO9 w PCB v1.1)
+#define PIN_LED_R     6   // LED Czerwona  (HIGH = włączona)
+#define PIN_LED_G     5   // LED Zielona   (HIGH = włączona; zmiana z GPIO9 w PCB v2.0)
 #define PIN_LED_B     10  // LED Niebieska (HIGH = włączona)
 
 #define PIN_SWITCH    20  // Przycisk — aktywny LOW (programowy debounce 30 ms)
@@ -44,20 +44,23 @@
 /* ===========================================================================
  *  SEKCJA 2: KONFIGURACJA SYSTEMOWA I NRF24L01
  * =========================================================================== */
-#define NRF_CHANNEL     108   // Kanał RF powyżej pasma WiFi
-#define MASTER_ID       1     // Master zawsze ma ID = 1
-#define MAX_PODS        16    // Maksymalna liczba podów (ID 1..16)
-#define DEBOUNCE_MS     30    // Programowy debouncing przycisku (ms)
-#define SAFETY_EXTRA_MS 2000  // Dodatkowy margines safety timeoutu (ms)
+#define NRF_CHANNEL      76    // 2476 MHz — czysty kanał w paśmie anteny 2.4 GHz (z dala od BLE ch37/38/39)
+#define NRF_PAYLOAD_SIZE 6     // Stały rozmiar pakietu NRF24
+#define NRF_SPI_SPEED    4000000  // Stabilne 4 MHz dla SPI
+#define MASTER_ID        1     // Master zawsze ma ID = 1
+#define MAX_PODS         16    // Maksymalna liczba podów (ID 1..16)
+#define DEBOUNCE_MS      30    // Programowy debouncing przycisku (ms)
+#define SAFETY_EXTRA_MS  2000  // Dodatkowy margines safety timeoutu (ms)
 
 // Bezpieczne opóźnienie FreeRTOS (gwarantuje min. 1 tick nawet przy 100 Hz)
 #define SAFE_DELAY_MS(ms) vTaskDelay((pdMS_TO_TICKS(ms) > 0) ? pdMS_TO_TICKS(ms) : 1)
 
-// Adresy 5-bajtowe dla dwóch pipe'ów komunikacyjnych
-const uint8_t ADDR_TO_SLAVES[5] = {0xF0, 0xF0, 0xF0, 0xF0, 0xA1};  // Master TX → Slave RX
-const uint8_t ADDR_TO_MASTER[5] = {0xF0, 0xF0, 0xF0, 0xF0, 0xB1};  // Slave TX  → Master RX
+// Adresy 5-bajtowe (wspólna baza 4 B + unikalny bajt 0 dla każdego urządzenia):
+//   Master RX:  { 0x01, 0x35, 0xF0, 0xD3, 0xE7 }
+//   Slave ID N: { 0x10 + N, 0x35, 0xF0, 0xD3, 0xE7 } (N = 2..16)
+const uint8_t ADDR_TO_MASTER[5] = {0x01, 0x35, 0xF0, 0xD3, 0xE7};
 
-RF24 radio(PIN_NRF_CE, PIN_NRF_CSN);
+RF24 radio(PIN_NRF_CE, PIN_NRF_CSN, NRF_SPI_SPEED);
 
 /* ===========================================================================
  *  SEKCJA 3: UUID-y BLE (Nordic UART Service — NUS)
@@ -92,9 +95,10 @@ volatile bool      bleNeedRestartAdv = false;
 #define BLE_FOUL       0x24  // Uderzenie pułapki (tryb Go/No-Go)
 
 // Komendy BLE (App → Master, bajt 0 Game Schema)
-#define BLE_CMD_PING   0x10  // Ping/Identyfikacja podów
-#define BLE_CMD_START  0x11  // Start gry z pełnym 16-bajtowym schematem
-#define BLE_CMD_STOP   0x12  // Natychmiastowe zatrzymanie gry
+#define BLE_CMD_PING     0x10  // Ping/Identyfikacja podów
+#define BLE_CMD_START    0x11  // Start gry z pełnym 16-bajtowym schematem
+#define BLE_CMD_STOP     0x12  // Natychmiastowe zatrzymanie gry
+#define BLE_CMD_TEST_LED 0x13  // Test koloru LED: mode=podId (0=wszystkie, 1-16), colors=0..7, timeout=ms
 
 // Tryby gry (bajt MODE)
 #define MODE_RANDOM      1   // Random Strike / Iron Man / Go-No-Go / Gorączka Duo
@@ -132,7 +136,7 @@ struct __attribute__((packed)) MasterPacket {
 };
 
 /**
- * Pakiet Slave → Master przez NRF24 (5 bajtów).
+ * Pakiet Slave → Master przez NRF24 (stałe 6 bajtów, wyrównane do MasterPacket).
  * Pole seqId jest echem seqId z komendy CMD_LIGHT, która zapaliła pod.
  */
 struct __attribute__((packed)) SlavePacket {
@@ -140,7 +144,11 @@ struct __attribute__((packed)) SlavePacket {
   uint8_t  eventId;
   uint8_t  slaveId;
   uint16_t reactionTime;
+  uint8_t  reserved;
 };
+
+static_assert(sizeof(MasterPacket) == NRF_PAYLOAD_SIZE, "MasterPacket musi mieć 6 bajtów");
+static_assert(sizeof(SlavePacket)  == NRF_PAYLOAD_SIZE, "SlavePacket musi mieć 6 bajtów");
 
 /**
  * Schemat Gry — 16-bajtowa struktura otrzymywana z aplikacji przez BLE (LE).
@@ -214,6 +222,14 @@ TaskHandle_t hTaskGameEngine   = nullptr;
 /* ===========================================================================
  *  SEKCJA 8: FUNKCJE POMOCNICZE
  * =========================================================================== */
+
+void makeSlaveAddr(uint8_t slaveId, uint8_t outAddr[5]) {
+  outAddr[0] = (uint8_t)(0x10 + slaveId);
+  outAddr[1] = 0x35;
+  outAddr[2] = 0xF0;
+  outAddr[3] = 0xD3;
+  outAddr[4] = 0xE7;
+}
 
 uint32_t hwRandom(uint32_t minVal, uint32_t maxVal) {
   if (minVal >= maxVal) return minVal;
@@ -330,13 +346,24 @@ bool acceptPodEvent(const SlavePacket &evt) {
 }
 
 /**
- * Bezwarunkowo wyłącz wszystkie pody (broadcast NRF24 + lokalny pod Mastera).
+ * Bezwarunkowo wyłącz wszystkie aktywne pody (unicast z AutoAck + lokalny pod Mastera).
  */
 void allPodsOff() {
   resetPodTracking();
   uint8_t seq = allocateSeqId();
-  sendPacketToPod(0, CMD_OFF, 0, 0, seq);
   sendPacketToPod(MASTER_ID, CMD_OFF, 0, 0, seq);
+
+  if (numActivePods > 0) {
+    for (uint8_t i = 0; i < numActivePods; i++) {
+      if (activePods[i] != MASTER_ID) {
+        sendPacketToPod(activePods[i], CMD_OFF, 0, 0, allocateSeqId());
+      }
+    }
+  } else {
+    for (uint8_t id = 2; id <= 10; id++) {
+      sendPacketToPod(id, CMD_OFF, 0, 0, allocateSeqId());
+    }
+  }
 }
 
 void flushEventQueue() {
@@ -449,36 +476,42 @@ void taskNrf(void *param) {
   Serial.println("[NRF] Zadanie radiowe uruchomione");
 
   while (true) {
-    // --- TX: wyślij wszystkie oczekujące pakiety ---
+    // --- TX: wyślij wszystkie oczekujące pakiety (Unicast z sprzętowym AutoAck!) ---
     MasterPacket txPkt;
     while (xQueueReceive(xQueueNrfTx, &txPkt, 0) == pdTRUE) {
-      radio.stopListening();
+      if (txPkt.targetId < 2 || txPkt.targetId > MAX_PODS) continue;
 
-      // 2x retransmisja z tym samym seqId (Slave deduplikuje po seqId)
-      for (uint8_t attempt = 0; attempt < 2; attempt++) {
-        radio.write(&txPkt, sizeof(MasterPacket));
-        delayMicroseconds(300);
+      uint8_t targetAddr[5];
+      makeSlaveAddr(txPkt.targetId, targetAddr);
+
+      radio.stopListening();
+      radio.openWritingPipe(targetAddr);
+
+      // Sprzętowe Enhanced ShockBurst (10 prób w chipie) + 1 ponowienie po 2ms w razie kolizji z BLE
+      unsigned long t0 = millis();
+      bool ack = radio.write(&txPkt, NRF_PAYLOAD_SIZE);
+      if (!ack) {
+        delayMicroseconds(2000);
+        ack = radio.write(&txPkt, NRF_PAYLOAD_SIZE);
       }
+      unsigned long dt = millis() - t0;
 
       radio.startListening();
 
-      Serial.printf("[NRF] TX → ID:%u CMD:%u SEQ:%u COL:0x%02X T:%ums\n",
-                    txPkt.targetId, txPkt.cmdId, txPkt.seqId, txPkt.color, txPkt.onTime);
+      Serial.printf("[NRF] TX → ID:%u CMD:%u SEQ:%u COL:0x%02X T:%ums (ack=%s, dt=%lums, chip=%d)\n",
+                    txPkt.targetId, txPkt.cmdId, txPkt.seqId, txPkt.color, txPkt.onTime,
+                    ack ? "OK" : "BRAK", dt, radio.isChipConnected() ? 1 : 0);
     }
 
-    // --- RX: odczytaj wszystkie dostępne pakiety z FIFO NRF24 ---
+    // --- RX: odczytaj wszystkie dostępne pakiety z FIFO NRF24 (stały rozmiar 6 B) ---
     while (radio.available()) {
-      uint8_t payloadSize = radio.getDynamicPayloadSize();
-      if (payloadSize != sizeof(SlavePacket)) {
-        radio.flush_rx();
-        Serial.printf("[NRF] Odrzucono nieprawidłowy rozmiar pakietu: %u B\n", payloadSize);
-        break;
-      }
-
       SlavePacket rxPkt;
-      radio.read(&rxPkt, sizeof(SlavePacket));
+      radio.read(&rxPkt, NRF_PAYLOAD_SIZE);
 
-      if (rxPkt.slaveId >= 2 && rxPkt.slaveId <= MAX_PODS) {
+      Serial.printf("[NRF] RX ← ID:%u EVT:%u SEQ:%u RT:%ums\n",
+                    rxPkt.slaveId, rxPkt.eventId, rxPkt.seqId, rxPkt.reactionTime);
+
+      if (rxPkt.slaveId >= 2 && rxPkt.slaveId <= MAX_PODS && rxPkt.seqId != 0) {
         xQueueSend(xQueueGameEvents, &rxPkt, 0);
       }
     }
@@ -588,6 +621,7 @@ void taskLocalPod(void *param) {
         evt.eventId      = EVT_HIT;
         evt.slaveId      = MASTER_ID;
         evt.reactionTime = reaction;
+        evt.reserved     = 0;
         xQueueSend(xQueueGameEvents, &evt, pdMS_TO_TICKS(10));
       } else if (currentOnTime > 0 && (millis() - lightStartMs) >= currentOnTime) {
         setLed(0x00);
@@ -598,6 +632,7 @@ void taskLocalPod(void *param) {
         evt.eventId      = EVT_MISS;
         evt.slaveId      = MASTER_ID;
         evt.reactionTime = currentOnTime;
+        evt.reserved     = 0;
         xQueueSend(xQueueGameEvents, &evt, pdMS_TO_TICKS(10));
       }
     }
@@ -1402,6 +1437,32 @@ void taskGameEngine(void *param) {
       continue;
     }
 
+    if (schema.cmdId == BLE_CMD_TEST_LED) {
+      uint8_t  target = schema.mode;           // 0=wszystkie, 1=Master, 2..16=Slave
+      uint8_t  color  = schema.colors & 0x07;  // 0=Zgaś, 1..7=kolor RGB
+      uint16_t onTime = schema.timeout;        // 0=świeci ciągle do wyłączenia/wciśnięcia
+
+      Serial.printf("[ENGINE] TEST_LED: pod=%u kolor=0x%02X czas=%ums\n", target, color, onTime);
+
+      if (color == 0) {
+        if (target == 0) {
+          allPodsOff();
+        } else if (target <= MAX_PODS) {
+          sendPacketToPod(target, CMD_OFF, 0, 0, allocateSeqId());
+        }
+      } else {
+        if (target == 0) {
+          sendPacketToPod(MASTER_ID, CMD_LIGHT, color, onTime, allocateSeqId());
+          for (uint8_t id = 2; id <= 10; id++) {
+            sendPacketToPod(id, CMD_LIGHT, color, onTime, allocateSeqId());
+          }
+        } else if (target <= MAX_PODS) {
+          sendPacketToPod(target, CMD_LIGHT, color, onTime, allocateSeqId());
+        }
+      }
+      continue;
+    }
+
     if (schema.cmdId != BLE_CMD_START) continue;
 
     // --- Inicjalizacja gry ---
@@ -1485,14 +1546,26 @@ void setup() {
   }
 
   radio.setChannel(NRF_CHANNEL);
-  radio.setPALevel(RF24_PA_MAX);
-  radio.setDataRate(RF24_1MBPS);
-  radio.setAutoAck(false);
-  radio.enableDynamicPayloads();
-  radio.openWritingPipe(ADDR_TO_SLAVES);
+  radio.setPALevel(RF24_PA_LOW);           // Bezpieczna moc bez pików prądowych na klonach THT
+  radio.setDataRate(RF24_1MBPS);           // 1 Mbps — obsługiwane w 100% przez wszystkie klony
+  radio.setAutoAck(true);                  // Sprzętowe Enhanced ShockBurst
+  radio.disableDynamicPayloads();
+  radio.setRetries(5, 10);                 // 1500 us × 10 prób sprzętowych
+  radio.setCRCLength(RF24_CRC_16);
+  radio.setPayloadSize(NRF_PAYLOAD_SIZE);  // Stałe 6 B
+  uint8_t initTxAddr[5];
+  makeSlaveAddr(2, initTxAddr);
+  radio.openWritingPipe(initTxAddr);
   radio.openReadingPipe(1, ADDR_TO_MASTER);
   radio.startListening();
-  Serial.printf("[INIT] NRF24 OK (kanał=%d)\n", NRF_CHANNEL);
+  Serial.printf("[INIT] NRF24 OK (chip=%d pVar=%d ch=%d pw=%d rate=%d pa=%d crc=%d ack=1)\n",
+                radio.isChipConnected() ? 1 : 0,
+                radio.isPVariant() ? 1 : 0,
+                radio.getChannel(),
+                radio.getPayloadSize(),
+                (int)radio.getDataRate(),
+                (int)radio.getPALevel(),
+                (int)radio.getCRCLength());
 
   // --- BLE ---
   BLEDevice::init("PodTrainer");
@@ -1510,10 +1583,21 @@ void setup() {
 
   pService->start();
 
+  // Rozdziel pakiet reklamowy (limit 31 B w BLE legacy):
+  // - główny ADV: Flags (3 B) + 128-bit Service UUID (18 B) = 21 B
+  // - Scan Response: pełna nazwa "PodTrainer" (12 B)
   BLEAdvertising *pAdvertising = BLEDevice::getAdvertising();
-  pAdvertising->addServiceUUID(SERVICE_UUID);
+
+  BLEAdvertisementData advData;
+  advData.setFlags(0x06);
+  advData.setCompleteServices(BLEUUID(SERVICE_UUID));
+
+  BLEAdvertisementData scanRespData;
+  scanRespData.setName("PodTrainer");
+
+  pAdvertising->setAdvertisementData(advData);
+  pAdvertising->setScanResponseData(scanRespData);
   pAdvertising->setScanResponse(true);
-  pAdvertising->setMinPreferred(0x06);
   BLEDevice::startAdvertising();
   Serial.println("[INIT] BLE advertising uruchomiony jako 'PodTrainer'");
 

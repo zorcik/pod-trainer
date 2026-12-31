@@ -36,6 +36,15 @@ async function stopScan(): Promise<void> {
   }
 }
 
+function isPodTrainerDevice(result: ScanResult): boolean {
+  const targetUuid = SERVICE_UUID.toLowerCase();
+  const uuids = (result.uuids ?? []).map((u) => u.toLowerCase());
+  if (uuids.includes(targetUuid)) return true;
+
+  const name = (result.localName || result.device.name || '').toLowerCase();
+  return name.includes('podtrainer');
+}
+
 async function scan(
   duration = 5000,
   onDeviceFound?: (result: ScanResult) => void
@@ -43,9 +52,15 @@ async function scan(
   await initialize();
   const results: ScanResult[] = [];
 
-  await BleClient.requestLEScan({ services: [SERVICE_UUID] }, (result) => {
-    const exists = results.some((r) => r.device.deviceId === result.device.deviceId);
-    if (!exists) {
+  // Skanuj bez sztywnego sprzętowego filtra 128-bit UUID (część stosów BLE
+  // umieszcza UUID lub nazwę w Scan Response) i filtruj programowo po UUID lub nazwie.
+  await BleClient.requestLEScan({ allowDuplicates: true }, (result) => {
+    if (!isPodTrainerDevice(result)) return;
+
+    const existingIdx = results.findIndex(
+      (r) => r.device.deviceId === result.device.deviceId
+    );
+    if (existingIdx === -1) {
       results.push(result);
       onDeviceFound?.(result);
     }

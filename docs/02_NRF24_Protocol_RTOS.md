@@ -8,10 +8,10 @@
   - Slave ignoruje zduplikowane komendy o tym samym `seqId`.
   - Slave w odpowiedzi odsyła `seqId` komendy `CMD_LIGHT`, a Master akceptuje wyłącznie pierwszą odpowiedź pasującą do aktywnego `podExpectedSeq[slaveId]`.
 
-## 2. Topologia NRF24L01
-- Kanał RF: `108`, prędkość: `1 Mbps`, `RF24_PA_MAX`, `AutoAck = false`, `DynamicPayloads = true`.
-- **Master TX → Slave RX:** `{0xF0, 0xF0, 0xF0, 0xF0, 0xA1}` (filtracja po `TARGET_ID`: `0` = broadcast, `2–16` = konkretny Slave).
-- **Slave TX → Master RX:** `{0xF0, 0xF0, 0xF0, 0xF0, 0xB1}` (losowy jitter 200–500 µs między retransmisjami ogranicza kolizje).
+## 2. Topologia NRF24L01 (Enhanced ShockBurst — sprzętowe AutoAck)
+- Kanał RF: `108`, prędkość: `1 Mbps`, `RF24_PA_HIGH`, **`AutoAck = true`**, `setRetries(4, 10)` (`1250 µs × 10 prób`), `CRC 16-bit`, stały rozmiar pakietu **`6 B`**, zegar SPI `4 MHz`.
+- **Master TX → Slave ID `N` (`2–16`):** unikalny adres unicast `{0x10 + N, 0x35, 0xF0, 0xD3, 0xE7}` ze sprzętowym potwierdzeniem ACK (pełna zgodność z oryginalnym nRF24L01+ i klonami SI24R1).
+- **Slave TX → Master RX:** `{0x01, 0x35, 0xF0, 0xD3, 0xE7}` ze sprzętowym potwierdzeniem ACK + do 2 ponowień z losowym jitterem `2–5 ms`.
 
 ## 3. Format Pakietu: Master → Slave (`MasterPacket`, 6 bajtów, packed, LE)
 | Bajt | Zmienna | Typ | Opis |
@@ -22,10 +22,11 @@
 | 3 | `color` | `uint8_t` | Maska bitowa koloru (Bit 0=R, 1=G, 2=B). `0` = wyłączony |
 | 4–5 | `onTime` | `uint16_t` | Czas świecenia w ms (`0` = czeka bez timeoutu) |
 
-## 4. Format Pakietu: Slave → Master (`SlavePacket`, 5 bajtów, packed, LE)
+## 4. Format Pakietu: Slave → Master (`SlavePacket`, 6 bajtów, packed, LE)
 | Bajt | Zmienna | Typ | Opis |
 | :--- | :--- | :--- | :--- |
 | 0 | `seqId` | `uint8_t` | Echo `seqId` z komendy `CMD_LIGHT` |
 | 1 | `eventId` | `uint8_t` | `21` = HIT, `22` = MISS |
 | 2 | `slaveId` | `uint8_t` | ID poda nadającego (`1–16`) |
 | 3–4 | `reactionTime` | `uint16_t` | Czas reakcji w ms zmierzony lokalnie przez pod |
+| 5 | `reserved` | `uint8_t` | Wyrównanie do stałych 6 bajtów (`0`) |
