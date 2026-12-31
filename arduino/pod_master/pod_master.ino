@@ -1,66 +1,58 @@
 /*******************************************************************************
  * PodTrainer - MASTER Firmware (pod_master.ino)
- * Target: ESP32-C3 (Arduino Core)
- * Wersja: 2.0
+ * Target: ESP32-C3 (Arduino Core 2.x / 3.x)
+ * Wersja: 3.0 (ESP-NOW + BLE Coexistence)
  *
  * Urządzenie nadrzędne systemu PodTrainer:
  * - Zarządza komunikacją BLE z aplikacją mobilną (Nordic UART Service)
- * - Kontroluje komunikację NRF24L01 z urządzeniami Slave (ID 2-16)
- * - Obsługuje deduplikację pakietów NRF24 (seqId) i bezpieczeństwo timeoutów
- * - Uruchamia silnik gry (5 trybów: Random/Decoy, Sequence, HomeBase, DuelZones, SpeedRamp)
+ * - Komunikuje się z podami Slave (ID 2-16) przez wbudowane radio ESP-NOW
+ *   (brak zewnętrznego modułu NRF24L01, zero parowania MAC — broadcast + seqId)
+ * - Uruchamia silnik gry (6 trybów: Random/Decoy, Sequence, HomeBase,
+ *   DuelZones, SpeedRamp, ColorParty 2-6P)
  * - Fizycznie uczestniczy w grze jako Pod ID=1 (wirtualizacja przez kolejkę FreeRTOS)
- *
- * Architektura: FreeRTOS — 3 zadania + 4 kolejki
  ******************************************************************************/
 
-#include <SPI.h>
-#include <RF24.h>
-#include <nRF24L01.h>
+#include <WiFi.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+#include <esp_idf_version.h>
 #include <BLEDevice.h>
 #include <BLEServer.h>
 #include <BLEUtils.h>
 #include <BLE2902.h>
 
 /* ===========================================================================
- *  SEKCJA 1: DEFINICJE PINÓW (PCB v2.0 — bez pinów strapping ESP32-C3)
+ *  SEKCJA 1: DEFINICJE PINÓW (PCB v2.0 — bez zewnętrznego NRF24)
  *
  *  UWAGA: Po zmianie pinów w kolejnej rewizji PCB zaktualizuj poniższe #define
  *  w OBU plikach firmware:
  *    1) arduino/pod_master/pod_master.ino  (SEKCJA 1)
  *    2) arduino/pod_slave/pod_slave.ino    (SEKCJA 1)
  * =========================================================================== */
-#define PIN_NRF_MISO  3   // SPI MISO → NRF24L01
-#define PIN_NRF_MOSI  4   // SPI MOSI → NRF24L01
-#define PIN_NRF_SCK   1   // SPI Clock → NRF24L01 (zmiana z GPIO2 w PCB v2.0)
-#define PIN_NRF_CSN   0   // SPI Chip Select → NRF24L01 (zmiana z GPIO8 w PCB v2.0)
-#define PIN_NRF_CE    7   // Chip Enable → NRF24L01
-
 #define PIN_LED_R     6   // LED Czerwona  (HIGH = włączona)
-#define PIN_LED_G     5   // LED Zielona   (HIGH = włączona; zmiana z GPIO9 w PCB v2.0)
+#define PIN_LED_G     5   // LED Zielona   (HIGH = włączona)
 #define PIN_LED_B     10  // LED Niebieska (HIGH = włączona)
 
 #define PIN_SWITCH    20  // Przycisk — aktywny LOW (programowy debounce 30 ms)
 
 /* ===========================================================================
- *  SEKCJA 2: KONFIGURACJA SYSTEMOWA I NRF24L01
+ *  SEKCJA 2: KONFIGURACJA SYSTEMOWA I ESP-NOW
  * =========================================================================== */
-#define NRF_CHANNEL      76    // 2476 MHz — czysty kanał w paśmie anteny 2.4 GHz (z dala od BLE ch37/38/39)
-#define NRF_PAYLOAD_SIZE 6     // Stały rozmiar pakietu NRF24
-#define NRF_SPI_SPEED    4000000  // Stabilne 4 MHz dla SPI
-#define MASTER_ID        1     // Master zawsze ma ID = 1
-#define MAX_PODS         16    // Maksymalna liczba podów (ID 1..16)
-#define DEBOUNCE_MS      30    // Programowy debouncing przycisku (ms)
-#define SAFETY_EXTRA_MS  2000  // Dodatkowy margines safety timeoutu (ms)
+#define ESPNOW_CHANNEL   6       // Kanał WiFi dla ESP-NOW (2437 MHz, środek pasma anteny)
+#define PACKET_MAGIC     0x5054  // "PT" — filtruje obce pakiety ESP-NOW w okolicy
+#define PKT_TYPE_MASTER  0xA1    // Master → Slave
+#define PKT_TYPE_SLAVE   0xB1    // Slave  → Master
+
+#define MASTER_ID        1       // Master zawsze ma ID = 1
+#define MAX_PODS         16      // Maksymalna liczba podów (ID 1..16)
+#define DEBOUNCE_MS      30      // Programowy debouncing przycisku (ms)
+#define SAFETY_EXTRA_MS  2000    // Dodatkowy margines safety timeoutu (ms)
 
 // Bezpieczne opóźnienie FreeRTOS (gwarantuje min. 1 tick nawet przy 100 Hz)
 #define SAFE_DELAY_MS(ms) vTaskDelay((pdMS_TO_TICKS(ms) > 0) ? pdMS_TO_TICKS(ms) : 1)
 
-// Adresy 5-bajtowe (wspólna baza 4 B + unikalny bajt 0 dla każdego urządzenia):
-//   Master RX:  { 0x01, 0x35, 0xF0, 0xD3, 0xE7 }
-//   Slave ID N: { 0x10 + N, 0x35, 0xF0, 0xD3, 0xE7 } (N = 2..16)
-const uint8_t ADDR_TO_MASTER[5] = {0x01, 0x35, 0xF0, 0xD3, 0xE7};
-
-RF24 radio(PIN_NRF_CE, PIN_NRF_CSN, NRF_SPI_SPEED);
+// Adres broadcast ESP-NOW (nie wymaga ręcznego parowania adresów MAC)
+const uint8_t BROADCAST_MAC[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 /* ===========================================================================
  *  SEKCJA 3: UUID-y BLE (Nordic UART Service — NUS)
@@ -120,14 +112,16 @@ const uint8_t PARTY_COLORS[MAX_PARTY_PLAYERS] = { 0x01, 0x02, 0x04, 0x03, 0x05, 
 #define FLAG_MULTIPLAYER   0x20  // Bit 5: Tryb 2 graczy (dolny=P1, górny=P2)
 
 /* ===========================================================================
- *  SEKCJA 5: STRUKTURY DANYCH (packed) — PROTOKÓŁ v2.0
+ *  SEKCJA 5: STRUKTURY DANYCH (packed) — PROTOKÓŁ v3.0 (ESP-NOW + BLE)
  * =========================================================================== */
 
 /**
- * Pakiet Master → Slave przez NRF24 (6 bajtów).
+ * Pakiet Master → Slave przez ESP-NOW (9 bajtów).
  * Pole seqId (1..255) służy do deduplikacji powtarzanych transmisji.
  */
 struct __attribute__((packed)) MasterPacket {
+  uint16_t magic;
+  uint8_t  pktType;
   uint8_t  seqId;
   uint8_t  cmdId;
   uint8_t  targetId;
@@ -136,19 +130,17 @@ struct __attribute__((packed)) MasterPacket {
 };
 
 /**
- * Pakiet Slave → Master przez NRF24 (stałe 6 bajtów, wyrównane do MasterPacket).
- * Pole seqId jest echem seqId z komendy CMD_LIGHT, która zapaliła pod.
+ * Pakiet Slave → Master przez ESP-NOW (8 bajtów).
+ * Pole seqId jest echem seqId z komendy CMD_LIGHT (0 = test połączenia przy starcie).
  */
 struct __attribute__((packed)) SlavePacket {
+  uint16_t magic;
+  uint8_t  pktType;
   uint8_t  seqId;
   uint8_t  eventId;
   uint8_t  slaveId;
   uint16_t reactionTime;
-  uint8_t  reserved;
 };
-
-static_assert(sizeof(MasterPacket) == NRF_PAYLOAD_SIZE, "MasterPacket musi mieć 6 bajtów");
-static_assert(sizeof(SlavePacket)  == NRF_PAYLOAD_SIZE, "SlavePacket musi mieć 6 bajtów");
 
 /**
  * Schemat Gry — 16-bajtowa struktura otrzymywana z aplikacji przez BLE (LE).
@@ -211,25 +203,18 @@ uint8_t nextMasterSeq = 1;
  *  SEKCJA 7: UCHWYTY FreeRTOS (kolejki i zadania)
  * =========================================================================== */
 QueueHandle_t xQueueBleRx      = nullptr;
-QueueHandle_t xQueueNrfTx      = nullptr;
+QueueHandle_t xQueueRadioTx    = nullptr;
+QueueHandle_t xQueueRadioRx    = nullptr;
 QueueHandle_t xQueueGameEvents = nullptr;
 QueueHandle_t xQueueLocalCmd   = nullptr;
 
-TaskHandle_t hTaskNrf          = nullptr;
+TaskHandle_t hTaskRadio        = nullptr;
 TaskHandle_t hTaskLocalPod     = nullptr;
 TaskHandle_t hTaskGameEngine   = nullptr;
 
 /* ===========================================================================
  *  SEKCJA 8: FUNKCJE POMOCNICZE
  * =========================================================================== */
-
-void makeSlaveAddr(uint8_t slaveId, uint8_t outAddr[5]) {
-  outAddr[0] = (uint8_t)(0x10 + slaveId);
-  outAddr[1] = 0x35;
-  outAddr[2] = 0xF0;
-  outAddr[3] = 0xD3;
-  outAddr[4] = 0xE7;
-}
 
 uint32_t hwRandom(uint32_t minVal, uint32_t maxVal) {
   if (minVal >= maxVal) return minVal;
@@ -302,6 +287,8 @@ void resetPodTracking() {
  */
 void sendPacketToPod(uint8_t targetId, uint8_t cmdId, uint8_t color, uint16_t onTime, uint8_t seqId) {
   MasterPacket pkt;
+  pkt.magic    = PACKET_MAGIC;
+  pkt.pktType  = PKT_TYPE_MASTER;
   pkt.seqId    = seqId;
   pkt.cmdId    = cmdId;
   pkt.targetId = targetId;
@@ -311,7 +298,7 @@ void sendPacketToPod(uint8_t targetId, uint8_t cmdId, uint8_t color, uint16_t on
   if (targetId == MASTER_ID) {
     xQueueSend(xQueueLocalCmd, &pkt, pdMS_TO_TICKS(50));
   } else {
-    xQueueSend(xQueueNrfTx, &pkt, pdMS_TO_TICKS(50));
+    xQueueSend(xQueueRadioTx, &pkt, pdMS_TO_TICKS(50));
   }
 }
 
@@ -346,24 +333,13 @@ bool acceptPodEvent(const SlavePacket &evt) {
 }
 
 /**
- * Bezwarunkowo wyłącz wszystkie aktywne pody (unicast z AutoAck + lokalny pod Mastera).
+ * Bezwarunkowo wyłącz wszystkie pody (1 pakiet broadcast ESP-NOW + lokalny pod Mastera).
  */
 void allPodsOff() {
   resetPodTracking();
   uint8_t seq = allocateSeqId();
+  sendPacketToPod(0, CMD_OFF, 0, 0, seq);
   sendPacketToPod(MASTER_ID, CMD_OFF, 0, 0, seq);
-
-  if (numActivePods > 0) {
-    for (uint8_t i = 0; i < numActivePods; i++) {
-      if (activePods[i] != MASTER_ID) {
-        sendPacketToPod(activePods[i], CMD_OFF, 0, 0, allocateSeqId());
-      }
-    }
-  } else {
-    for (uint8_t id = 2; id <= 10; id++) {
-      sendPacketToPod(id, CMD_OFF, 0, 0, allocateSeqId());
-    }
-  }
 }
 
 void flushEventQueue() {
@@ -470,45 +446,53 @@ class RxCallbacks : public BLECharacteristicCallbacks {
 };
 
 /* ===========================================================================
- *  SEKCJA 10: ZADANIE FreeRTOS — HANDLER RADIOWY NRF24
+ *  SEKCJA 10: CALLBACK I ZADANIE FreeRTOS — HANDLER RADIOWY ESP-NOW
  * =========================================================================== */
-void taskNrf(void *param) {
-  Serial.println("[NRF] Zadanie radiowe uruchomione");
+
+void handleEspNowData(const uint8_t *data, int len) {
+  if (!data || len != sizeof(SlavePacket) || !xQueueRadioRx) return;
+
+  SlavePacket rxPkt;
+  memcpy(&rxPkt, data, sizeof(SlavePacket));
+  if (rxPkt.magic != PACKET_MAGIC || rxPkt.pktType != PKT_TYPE_SLAVE) return;
+
+  xQueueSend(xQueueRadioRx, &rxPkt, 0);
+}
+
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+static void onEspNowRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
+  (void)info;
+  handleEspNowData(data, len);
+}
+#else
+static void onEspNowRecv(const uint8_t *macAddr, const uint8_t *data, int len) {
+  (void)macAddr;
+  handleEspNowData(data, len);
+}
+#endif
+
+void taskRadio(void *param) {
+  Serial.println("[ESP-NOW] Zadanie radiowe uruchomione");
 
   while (true) {
-    // --- TX: wyślij wszystkie oczekujące pakiety (Unicast z sprzętowym AutoAck!) ---
+    // --- TX: wyślij oczekujące pakiety przez ESP-NOW broadcast (3x dla niezawodności przy BLE) ---
     MasterPacket txPkt;
-    while (xQueueReceive(xQueueNrfTx, &txPkt, 0) == pdTRUE) {
-      if (txPkt.targetId < 2 || txPkt.targetId > MAX_PODS) continue;
-
-      uint8_t targetAddr[5];
-      makeSlaveAddr(txPkt.targetId, targetAddr);
-
-      radio.stopListening();
-      radio.openWritingPipe(targetAddr);
-
-      // Sprzętowe Enhanced ShockBurst (10 prób w chipie) + 1 ponowienie po 2ms w razie kolizji z BLE
-      unsigned long t0 = millis();
-      bool ack = radio.write(&txPkt, NRF_PAYLOAD_SIZE);
-      if (!ack) {
-        delayMicroseconds(2000);
-        ack = radio.write(&txPkt, NRF_PAYLOAD_SIZE);
+    while (xQueueReceive(xQueueRadioTx, &txPkt, 0) == pdTRUE) {
+      uint8_t okCount = 0;
+      for (uint8_t attempt = 0; attempt < 3; attempt++) {
+        esp_err_t res = esp_now_send(BROADCAST_MAC, (const uint8_t *)&txPkt, sizeof(MasterPacket));
+        if (res == ESP_OK) okCount++;
+        if (attempt < 2) SAFE_DELAY_MS(8);  // Przerwa dla współistnienia z BLE
       }
-      unsigned long dt = millis() - t0;
 
-      radio.startListening();
-
-      Serial.printf("[NRF] TX → ID:%u CMD:%u SEQ:%u COL:0x%02X T:%ums (ack=%s, dt=%lums, chip=%d)\n",
-                    txPkt.targetId, txPkt.cmdId, txPkt.seqId, txPkt.color, txPkt.onTime,
-                    ack ? "OK" : "BRAK", dt, radio.isChipConnected() ? 1 : 0);
+      Serial.printf("[ESP-NOW] TX → ID:%u CMD:%u SEQ:%u COL:0x%02X T:%ums (ok=%u/3)\n",
+                    txPkt.targetId, txPkt.cmdId, txPkt.seqId, txPkt.color, txPkt.onTime, okCount);
     }
 
-    // --- RX: odczytaj wszystkie dostępne pakiety z FIFO NRF24 (stały rozmiar 6 B) ---
-    while (radio.available()) {
-      SlavePacket rxPkt;
-      radio.read(&rxPkt, NRF_PAYLOAD_SIZE);
-
-      Serial.printf("[NRF] RX ← ID:%u EVT:%u SEQ:%u RT:%ums\n",
+    // --- RX: przekaż odebrane pakiety od Slave'ów do silnika gry ---
+    SlavePacket rxPkt;
+    while (xQueueReceive(xQueueRadioRx, &rxPkt, 0) == pdTRUE) {
+      Serial.printf("[ESP-NOW] RX ← ID:%u EVT:%u SEQ:%u RT:%ums\n",
                     rxPkt.slaveId, rxPkt.eventId, rxPkt.seqId, rxPkt.reactionTime);
 
       if (rxPkt.slaveId >= 2 && rxPkt.slaveId <= MAX_PODS && rxPkt.seqId != 0) {
@@ -516,7 +500,7 @@ void taskNrf(void *param) {
       }
     }
 
-    SAFE_DELAY_MS(1);
+    SAFE_DELAY_MS(2);
   }
 }
 
@@ -617,22 +601,24 @@ void taskLocalPod(void *param) {
         state = LOCAL_IDLE;
 
         SlavePacket evt;
+        evt.magic        = PACKET_MAGIC;
+        evt.pktType      = PKT_TYPE_SLAVE;
         evt.seqId        = activeSeqId;
         evt.eventId      = EVT_HIT;
         evt.slaveId      = MASTER_ID;
         evt.reactionTime = reaction;
-        evt.reserved     = 0;
         xQueueSend(xQueueGameEvents, &evt, pdMS_TO_TICKS(10));
       } else if (currentOnTime > 0 && (millis() - lightStartMs) >= currentOnTime) {
         setLed(0x00);
         state = LOCAL_IDLE;
 
         SlavePacket evt;
+        evt.magic        = PACKET_MAGIC;
+        evt.pktType      = PKT_TYPE_SLAVE;
         evt.seqId        = activeSeqId;
         evt.eventId      = EVT_MISS;
         evt.slaveId      = MASTER_ID;
         evt.reactionTime = currentOnTime;
-        evt.reserved     = 0;
         xQueueSend(xQueueGameEvents, &evt, pdMS_TO_TICKS(10));
       }
     }
@@ -1452,10 +1438,9 @@ void taskGameEngine(void *param) {
         }
       } else {
         if (target == 0) {
-          sendPacketToPod(MASTER_ID, CMD_LIGHT, color, onTime, allocateSeqId());
-          for (uint8_t id = 2; id <= 10; id++) {
-            sendPacketToPod(id, CMD_LIGHT, color, onTime, allocateSeqId());
-          }
+          uint8_t seq = allocateSeqId();
+          sendPacketToPod(0, CMD_LIGHT, color, onTime, seq);
+          sendPacketToPod(MASTER_ID, CMD_LIGHT, color, onTime, seq);
         } else if (target <= MAX_PODS) {
           sendPacketToPod(target, CMD_LIGHT, color, onTime, allocateSeqId());
         }
@@ -1527,7 +1512,7 @@ void taskGameEngine(void *param) {
 void setup() {
   Serial.begin(115200);
   delay(400);
-  Serial.println("\n=== PodTrainer Master v2.0 (ESP32-C3 + NRF24 + BLE) ===");
+  Serial.println("\n=== PodTrainer Master v3.0 (ESP32-C3 + ESP-NOW + BLE) ===");
 
   pinMode(PIN_LED_R, OUTPUT);
   pinMode(PIN_LED_G, OUTPUT);
@@ -1535,37 +1520,45 @@ void setup() {
   pinMode(PIN_SWITCH, INPUT_PULLUP);
   setLed(0x00);
 
-  // --- NRF24L01 ---
-  SPI.begin(PIN_NRF_SCK, PIN_NRF_MISO, PIN_NRF_MOSI, -1);
-  if (!radio.begin()) {
-    Serial.println("[INIT] BŁĄD: NRF24L01 nie znaleziony!");
+  // --- Kolejki FreeRTOS (tworzone przed rejestracją callbacków ESP-NOW i BLE) ---
+  xQueueBleRx      = xQueueCreate(4,  sizeof(GameSchema));
+  xQueueRadioTx    = xQueueCreate(24, sizeof(MasterPacket));
+  xQueueRadioRx    = xQueueCreate(24, sizeof(SlavePacket));
+  xQueueGameEvents = xQueueCreate(24, sizeof(SlavePacket));
+  xQueueLocalCmd   = xQueueCreate(8,  sizeof(MasterPacket));
+
+  if (!xQueueBleRx || !xQueueRadioTx || !xQueueRadioRx || !xQueueGameEvents || !xQueueLocalCmd) {
+    Serial.println("[INIT] BŁĄD: Nie udało się utworzyć kolejek FreeRTOS!");
+    while (true) { delay(1000); }
+  }
+
+  // --- Inicjalizacja ESP-NOW (PRZED BLE dla poprawnego współistnienia WiFi+BLE) ---
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect(false, true);
+  WiFi.setTxPower(WIFI_POWER_15dBm);  // Stabilna moc bez pików prądowych na SuperMini
+  esp_wifi_set_ps(WIFI_PS_MIN_MODEM); // Wymagane dla współistnienia WiFi + BLE na ESP32-C3
+  esp_wifi_set_channel(ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE);
+
+  if (esp_now_init() != ESP_OK) {
+    Serial.println("[INIT] BŁĄD: Inicjalizacja ESP-NOW nie powiodła się!");
     while (true) {
       setLed(0x01); delay(150);
       setLed(0x00); delay(150);
     }
   }
 
-  radio.setChannel(NRF_CHANNEL);
-  radio.setPALevel(RF24_PA_LOW);           // Bezpieczna moc bez pików prądowych na klonach THT
-  radio.setDataRate(RF24_1MBPS);           // 1 Mbps — obsługiwane w 100% przez wszystkie klony
-  radio.setAutoAck(true);                  // Sprzętowe Enhanced ShockBurst
-  radio.disableDynamicPayloads();
-  radio.setRetries(5, 10);                 // 1500 us × 10 prób sprzętowych
-  radio.setCRCLength(RF24_CRC_16);
-  radio.setPayloadSize(NRF_PAYLOAD_SIZE);  // Stałe 6 B
-  uint8_t initTxAddr[5];
-  makeSlaveAddr(2, initTxAddr);
-  radio.openWritingPipe(initTxAddr);
-  radio.openReadingPipe(1, ADDR_TO_MASTER);
-  radio.startListening();
-  Serial.printf("[INIT] NRF24 OK (chip=%d pVar=%d ch=%d pw=%d rate=%d pa=%d crc=%d ack=1)\n",
-                radio.isChipConnected() ? 1 : 0,
-                radio.isPVariant() ? 1 : 0,
-                radio.getChannel(),
-                radio.getPayloadSize(),
-                (int)radio.getDataRate(),
-                (int)radio.getPALevel(),
-                (int)radio.getCRCLength());
+  esp_now_register_recv_cb(onEspNowRecv);
+
+  esp_now_peer_info_t peerInfo = {};
+  memcpy(peerInfo.peer_addr, BROADCAST_MAC, 6);
+  peerInfo.channel = 0;  // Użyj bieżącego kanału WiFi (ESPNOW_CHANNEL)
+  peerInfo.ifidx   = WIFI_IF_STA;
+  peerInfo.encrypt = false;
+  if (esp_now_add_peer(&peerInfo) != ESP_OK) {
+    Serial.println("[INIT] BŁĄD: Nie udało się dodać peera broadcast ESP-NOW!");
+    while (true) { delay(1000); }
+  }
+  Serial.printf("[INIT] ESP-NOW OK (kanał=%d, MAC=%s)\n", ESPNOW_CHANNEL, WiFi.macAddress().c_str());
 
   // --- BLE ---
   BLEDevice::init("PodTrainer");
@@ -1601,25 +1594,15 @@ void setup() {
   BLEDevice::startAdvertising();
   Serial.println("[INIT] BLE advertising uruchomiony jako 'PodTrainer'");
 
-  // --- Kolejki i zadania FreeRTOS (powiększone stosy dla bezpieczeństwa Serial.printf) ---
-  xQueueBleRx      = xQueueCreate(4,  sizeof(GameSchema));
-  xQueueNrfTx      = xQueueCreate(24, sizeof(MasterPacket));
-  xQueueGameEvents = xQueueCreate(24, sizeof(SlavePacket));
-  xQueueLocalCmd   = xQueueCreate(8,  sizeof(MasterPacket));
-
-  if (!xQueueBleRx || !xQueueNrfTx || !xQueueGameEvents || !xQueueLocalCmd) {
-    Serial.println("[INIT] BŁĄD: Nie udało się utworzyć kolejek FreeRTOS!");
-    while (true) { delay(1000); }
-  }
-
-  xTaskCreate(taskNrf,        "NRF",    4096, nullptr, 2, &hTaskNrf);
+  // --- Zadania FreeRTOS ---
+  xTaskCreate(taskRadio,      "RADIO",  4096, nullptr, 2, &hTaskRadio);
   xTaskCreate(taskLocalPod,   "LOCAL",  4096, nullptr, 2, &hTaskLocalPod);
   xTaskCreate(taskGameEngine, "ENGINE", 6144, nullptr, 1, &hTaskGameEngine);
 
   setLed(0x02);
   delay(250);
   setLed(0x00);
-  Serial.println("[INIT] Master v2.0 gotowy.");
+  Serial.println("[INIT] Master v3.0 gotowy.");
 }
 
 void loop() {

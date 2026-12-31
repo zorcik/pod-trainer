@@ -1,32 +1,32 @@
-# PodTrainer - Protokół Komunikacji Radiowej (v2.0) i FreeRTOS
+# PodTrainer - Protokół Komunikacji Radiowej (v3.0 — ESP-NOW) i FreeRTOS
 
 ## 1. Założenia Architektury
-- **FreeRTOS na Masterze:** 3 zadania (`taskNrf` 4096 B, `taskLocalPod` 4096 B, `taskGameEngine` 6144 B) + 4 kolejki (`xQueueBleRx`, `xQueueNrfTx`, `xQueueGameEvents`, `xQueueLocalCmd`).
-- **Wirtualizacja Mastera:** Master steruje własną diodą i przyciskiem (`ID=1`) tym samym formatem `MasterPacket` / `SlavePacket` przez `xQueueLocalCmd` i `xQueueGameEvents`.
-- **Rozproszony pomiar czasu:** Slave uruchamia lokalny timer po odebraniu `CMD_LIGHT` i odsyła gotowy czas reakcji w ms.
-- **Deduplikacja pakietów (`seqId`):** Ponieważ NRF24 działa bez `AutoAck` (broadcast + retransmisje 2x Master→Slave i 3x Slave→Master), każdy pakiet posiada numer sekwencyjny `seqId` (1..255).
-  - Slave ignoruje zduplikowane komendy o tym samym `seqId`.
-  - Slave w odpowiedzi odsyła `seqId` komendy `CMD_LIGHT`, a Master akceptuje wyłącznie pierwszą odpowiedź pasującą do aktywnego `podExpectedSeq[slaveId]`.
+- **Wbudowane radio ESP32-C3 (ESP-NOW):** brak zewnętrznego modułu NRF24L01 i brak zewnętrznych bibliotek (`WiFi.h` + `esp_now.h` + `esp_wifi.h` z ESP32 Arduino Core).
+- **Współistnienie BLE + ESP-NOW na Masterze:**
+  - Master inicjalizuje `WiFi.mode(WIFI_STA)` i `esp_now_init()` przed `BLEDevice::init()`, z `WIFI_PS_MIN_MODEM` oraz mocą `WIFI_POWER_15dBm` na kanale WiFi **`6`** (`2437 MHz`).
+  - Slave nie używa BLE i pracuje w trybie `WIFI_PS_NONE` (odbiornik stale aktywny, opóźnienie < 1 ms).
+- **Zero parowania adresów MAC:** komunikacja wykorzystuje adres broadcast `FF:FF:FF:FF:FF:FF`, filtrowany nagłówkiem `magic = 0x5054` (`"PT"`), typem pakietu (`pktType`) i `targetId`, z deduplikacją po `seqId` (`1..255`).
+- **Retransmisje dla współistnienia z BLE:**
+  - Master → Slave: 3× co `8 ms` (`taskRadio`).
+  - Slave → Master: 4× z losowym odstępem `10–20 ms`.
 
-## 2. Topologia NRF24L01 (Enhanced ShockBurst — sprzętowe AutoAck)
-- Kanał RF: `108`, prędkość: `1 Mbps`, `RF24_PA_HIGH`, **`AutoAck = true`**, `setRetries(4, 10)` (`1250 µs × 10 prób`), `CRC 16-bit`, stały rozmiar pakietu **`6 B`**, zegar SPI `4 MHz`.
-- **Master TX → Slave ID `N` (`2–16`):** unikalny adres unicast `{0x10 + N, 0x35, 0xF0, 0xD3, 0xE7}` ze sprzętowym potwierdzeniem ACK (pełna zgodność z oryginalnym nRF24L01+ i klonami SI24R1).
-- **Slave TX → Master RX:** `{0x01, 0x35, 0xF0, 0xD3, 0xE7}` ze sprzętowym potwierdzeniem ACK + do 2 ponowień z losowym jitterem `2–5 ms`.
-
-## 3. Format Pakietu: Master → Slave (`MasterPacket`, 6 bajtów, packed, LE)
+## 2. Format Pakietu: Master → Slave (`MasterPacket`, 9 bajtów, packed, LE)
 | Bajt | Zmienna | Typ | Opis |
 | :--- | :--- | :--- | :--- |
-| 0 | `seqId` | `uint8_t` | Numer sekwencyjny komendy (`1–255`) do deduplikacji |
-| 1 | `cmdId` | `uint8_t` | `10` = PING, `11` = LIGHT, `12` = OFF |
-| 2 | `targetId` | `uint8_t` | `0` = Broadcast, `1` = Master, `2–16` = Slave |
-| 3 | `color` | `uint8_t` | Maska bitowa koloru (Bit 0=R, 1=G, 2=B). `0` = wyłączony |
-| 4–5 | `onTime` | `uint16_t` | Czas świecenia w ms (`0` = czeka bez timeoutu) |
+| 0–1 | `magic` | `uint16_t` | `0x5054` (`"PT"`) |
+| 2 | `pktType` | `uint8_t` | `0xA1` (Master → Slave) |
+| 3 | `seqId` | `uint8_t` | Numer sekwencyjny komendy (`1–255`) do deduplikacji |
+| 4 | `cmdId` | `uint8_t` | `10` = PING, `11` = LIGHT, `12` = OFF |
+| 5 | `targetId` | `uint8_t` | `0` = Broadcast, `1` = Master, `2–16` = Slave |
+| 6 | `color` | `uint8_t` | Maska bitowa koloru (Bit 0=R, 1=G, 2=B). `0` = wyłączony |
+| 7–8 | `onTime` | `uint16_t` | Czas świecenia w ms (`0` = czeka bez timeoutu) |
 
-## 4. Format Pakietu: Slave → Master (`SlavePacket`, 6 bajtów, packed, LE)
+## 3. Format Pakietu: Slave → Master (`SlavePacket`, 8 bajtów, packed, LE)
 | Bajt | Zmienna | Typ | Opis |
 | :--- | :--- | :--- | :--- |
-| 0 | `seqId` | `uint8_t` | Echo `seqId` z komendy `CMD_LIGHT` |
-| 1 | `eventId` | `uint8_t` | `21` = HIT, `22` = MISS |
-| 2 | `slaveId` | `uint8_t` | ID poda nadającego (`1–16`) |
-| 3–4 | `reactionTime` | `uint16_t` | Czas reakcji w ms zmierzony lokalnie przez pod |
-| 5 | `reserved` | `uint8_t` | Wyrównanie do stałych 6 bajtów (`0`) |
+| 0–1 | `magic` | `uint16_t` | `0x5054` (`"PT"`) |
+| 2 | `pktType` | `uint8_t` | `0xB1` (Slave → Master) |
+| 3 | `seqId` | `uint8_t` | Echo `seqId` z `CMD_LIGHT` (`0` = pakiet testowy przy starcie) |
+| 4 | `eventId` | `uint8_t` | `21` = HIT, `22` = MISS |
+| 5 | `slaveId` | `uint8_t` | ID poda nadającego (`1–16`) |
+| 6–7 | `reactionTime` | `uint16_t` | Czas reakcji w ms zmierzony lokalnie przez pod |

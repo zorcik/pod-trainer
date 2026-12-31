@@ -1,11 +1,12 @@
 /*******************************************************************************
  * PodTrainer - SLAVE Firmware (pod_slave.ino)
- * Target: ESP32-C3 (Arduino Core)
- * Wersja: 2.0
+ * Target: ESP32-C3 (Arduino Core 2.x / 3.x)
+ * Wersja: 3.0 (ESP-NOW — bez zewnętrznego modułu NRF24L01)
  *
  * Urządzenie podrzędne systemu PodTrainer (Slave, ID: 2-16):
- * - Brak inicjalizacji WiFi/BLE (oszczędność pamięci i energii)
- * - Komunikacja wyłącznie przez NRF24L01 z Masterem (protokół v2.0 z seqId)
+ * - Komunikacja przez wbudowane radio ESP32-C3 (ESP-NOW broadcast + seqId)
+ * - Zero zewnętrznych bibliotek i zero parowania adresów MAC
+ * - Odbiornik stale aktywny (WIFI_PS_NONE) — opóźnienie < 1 ms
  * - Deduplikacja powtarzanych komend Mastera po seqId
  * - Programowy debouncing przycisku (30 ms) + wykrywanie zbocza (anti-hold)
  * - Nieblokujące miganie PING (przerywalne przez CMD_OFF / CMD_LIGHT)
@@ -13,9 +14,10 @@
  * WAŻNE: Zmień #define SLAVE_ID przed flashowaniem każdego urządzenia (2-16)!
  ******************************************************************************/
 
-#include <SPI.h>
-#include <RF24.h>
-#include <nRF24L01.h>
+#include <WiFi.h>
+#include <esp_now.h>
+#include <esp_wifi.h>
+#include <esp_idf_version.h>
 
 /* ===========================================================================
  *  IDENTYFIKATOR SLAVE'A — ZMIEŃ PRZED KAŻDYM FLASHEM! (Zakres: 2-16)
@@ -23,44 +25,32 @@
 #define SLAVE_ID  2
 
 /* ===========================================================================
- *  SEKCJA 1: DEFINICJE PINÓW (PCB v2.0 — bez pinów strapping ESP32-C3)
+ *  SEKCJA 1: DEFINICJE PINÓW (PCB v2.0 — bez zewnętrznego NRF24)
  *
  *  UWAGA: Po zmianie pinów w kolejnej rewizji PCB zaktualizuj poniższe #define
  *  w OBU plikach firmware:
  *    1) arduino/pod_master/pod_master.ino  (SEKCJA 1)
  *    2) arduino/pod_slave/pod_slave.ino    (SEKCJA 1)
  * =========================================================================== */
-#define PIN_NRF_MISO  3   // SPI MISO → NRF24L01
-#define PIN_NRF_MOSI  4   // SPI MOSI → NRF24L01
-#define PIN_NRF_SCK   1   // SPI Clock → NRF24L01 (zmiana z GPIO2 w PCB v2.0)
-#define PIN_NRF_CSN   0   // SPI Chip Select → NRF24L01 (zmiana z GPIO8 w PCB v2.0)
-#define PIN_NRF_CE    7   // Chip Enable → NRF24L01
-
 #define PIN_LED_R     6   // LED Czerwona  (HIGH = włączona)
-#define PIN_LED_G     5   // LED Zielona   (HIGH = włączona; zmiana z GPIO9 w PCB v2.0)
+#define PIN_LED_G     5   // LED Zielona   (HIGH = włączona)
 #define PIN_LED_B     10  // LED Niebieska (HIGH = włączona)
 
 #define PIN_SWITCH    20  // Przycisk — aktywny LOW (programowy debounce 30 ms)
 
 /* ===========================================================================
- *  SEKCJA 2: KONFIGURACJA NRF24L01 I DEBOUNCE
+ *  SEKCJA 2: KONFIGURACJA ESP-NOW I DEBOUNCE
  * =========================================================================== */
-#define NRF_CHANNEL      76
-#define NRF_PAYLOAD_SIZE 6
-#define NRF_SPI_SPEED    4000000
+#define ESPNOW_CHANNEL   6       // Musi pasować do pod_master.ino!
+#define PACKET_MAGIC     0x5054  // "PT" — filtr obcych ramek ESP-NOW
+#define PKT_TYPE_MASTER  0xA1    // Master → Slave
+#define PKT_TYPE_SLAVE   0xB1    // Slave  → Master
 #define DEBOUNCE_MS      30
 
-// Adresy 5-bajtowe (zgodne z pod_master.ino):
-//   Unikalny adres RX tego Slave'a: { 0x10 + SLAVE_ID, 0x35, 0xF0, 0xD3, 0xE7 }
-//   Adres TX do Mastera:            { 0x01, 0x35, 0xF0, 0xD3, 0xE7 }
-const uint8_t ADDR_SELF[5]      = {(uint8_t)(0x10 + SLAVE_ID), 0x35, 0xF0, 0xD3, 0xE7};
-const uint8_t ADDR_TO_MASTER[5] = {0x01, 0x35, 0xF0, 0xD3, 0xE7};
-
-RF24 radio(PIN_NRF_CE, PIN_NRF_CSN, NRF_SPI_SPEED);
+const uint8_t BROADCAST_MAC[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 /* ===========================================================================
- *  SEKCJA 3: STAŁE I STRUKTURY PROTOKOŁU v2.0
- *  Identyczne z pod_master.ino!
+ *  SEKCJA 3: STAŁE I STRUKTURY PROTOKOŁU v3.0 (identyczne z pod_master.ino)
  * =========================================================================== */
 #define CMD_PING    10
 #define CMD_LIGHT   11
@@ -70,6 +60,8 @@ RF24 radio(PIN_NRF_CE, PIN_NRF_CSN, NRF_SPI_SPEED);
 #define EVT_MISS    22
 
 struct __attribute__((packed)) MasterPacket {
+  uint16_t magic;
+  uint8_t  pktType;
   uint8_t  seqId;
   uint8_t  cmdId;
   uint8_t  targetId;
@@ -78,24 +70,24 @@ struct __attribute__((packed)) MasterPacket {
 };
 
 struct __attribute__((packed)) SlavePacket {
+  uint16_t magic;
+  uint8_t  pktType;
   uint8_t  seqId;
   uint8_t  eventId;
   uint8_t  slaveId;
   uint16_t reactionTime;
-  uint8_t  reserved;
 };
 
-static_assert(sizeof(MasterPacket) == NRF_PAYLOAD_SIZE, "MasterPacket musi mieć 6 bajtów");
-static_assert(sizeof(SlavePacket)  == NRF_PAYLOAD_SIZE, "SlavePacket musi mieć 6 bajtów");
-
 /* ===========================================================================
- *  SEKCJA 4: STAN SLAVE'A
+ *  SEKCJA 4: STAN SLAVE'A I KOLEJKA ODBIORCZA
  * =========================================================================== */
 enum SlaveState {
   STATE_IDLE,
   STATE_ACTIVE,
   STATE_PINGING
 };
+
+QueueHandle_t xQueueRxCmd     = nullptr;
 
 SlaveState    slaveState      = STATE_IDLE;
 unsigned long lightStartMs    = 0;
@@ -114,8 +106,31 @@ unsigned long lastDebounceMs  = 0;
 bool          buttonArmed     = true;
 
 /* ===========================================================================
- *  SEKCJA 5: FUNKCJE POMOCNICZE
+ *  SEKCJA 5: CALLBACK ESP-NOW I FUNKCJE POMOCNICZE
  * =========================================================================== */
+
+void handleEspNowData(const uint8_t *data, int len) {
+  if (!data || len != sizeof(MasterPacket) || !xQueueRxCmd) return;
+
+  MasterPacket pkt;
+  memcpy(&pkt, data, sizeof(MasterPacket));
+  if (pkt.magic != PACKET_MAGIC || pkt.pktType != PKT_TYPE_MASTER) return;
+
+  xQueueSend(xQueueRxCmd, &pkt, 0);
+}
+
+#if ESP_IDF_VERSION >= ESP_IDF_VERSION_VAL(5, 0, 0)
+static void onEspNowRecv(const esp_now_recv_info_t *info, const uint8_t *data, int len) {
+  (void)info;
+  handleEspNowData(data, len);
+}
+#else
+static void onEspNowRecv(const uint8_t *macAddr, const uint8_t *data, int len) {
+  (void)macAddr;
+  handleEspNowData(data, len);
+}
+#endif
+
 void setLed(uint8_t colorMask) {
   digitalWrite(PIN_LED_R, (colorMask & 0x01) ? HIGH : LOW);
   digitalWrite(PIN_LED_G, (colorMask & 0x02) ? HIGH : LOW);
@@ -124,26 +139,24 @@ void setLed(uint8_t colorMask) {
 
 void sendResponse(uint8_t seqId, uint8_t eventId, uint16_t reactionTime) {
   SlavePacket pkt;
+  pkt.magic        = PACKET_MAGIC;
+  pkt.pktType      = PKT_TYPE_SLAVE;
   pkt.seqId        = seqId;
   pkt.eventId      = eventId;
   pkt.slaveId      = SLAVE_ID;
   pkt.reactionTime = reactionTime;
-  pkt.reserved     = 0;
 
-  radio.stopListening();
-
-  // Sprzętowy AutoAck (10 prób w chipie) + do 2 ponowień z losowym jitterem w razie kolizji
-  unsigned long t0 = millis();
-  bool ack = false;
-  for (uint8_t i = 0; i < 3 && !ack; i++) {
-    ack = radio.write(&pkt, NRF_PAYLOAD_SIZE);
-    if (!ack && i < 2) delayMicroseconds(2000 + (esp_random() % 3000));
+  // 4x retransmisja z odstępem 10–20 ms (pewne trafienie w okno RX współistnienia BLE na Masterze)
+  uint8_t okCount = 0;
+  for (uint8_t i = 0; i < 4; i++) {
+    if (esp_now_send(BROADCAST_MAC, (const uint8_t *)&pkt, sizeof(SlavePacket)) == ESP_OK) {
+      okCount++;
+    }
+    if (i < 3) delay(10 + (esp_random() % 10));
   }
-  unsigned long dt = millis() - t0;
 
-  radio.startListening();
-  Serial.printf("[TX] SEQ=%u EVT=%u RT=%ums (ack=%s, dt=%lums)\n",
-                seqId, eventId, reactionTime, ack ? "OK" : "BRAK", dt);
+  Serial.printf("[ESP-NOW] TX SEQ=%u EVT=%u RT=%ums (ok=%u/4)\n",
+                seqId, eventId, reactionTime, okCount);
 }
 
 /* ===========================================================================
@@ -152,7 +165,7 @@ void sendResponse(uint8_t seqId, uint8_t eventId, uint16_t reactionTime) {
 void setup() {
   Serial.begin(115200);
   delay(300);
-  Serial.printf("\n=== PodTrainer Slave v2.0 (ID=%d) ===\n", SLAVE_ID);
+  Serial.printf("\n=== PodTrainer Slave v3.0 (ID=%d, ESP-NOW) ===\n", SLAVE_ID);
 
   if (SLAVE_ID < 2 || SLAVE_ID > 16) {
     Serial.println("[BŁĄD] Nieprawidłowe SLAVE_ID! Zakres: 2-16.");
@@ -165,49 +178,52 @@ void setup() {
   pinMode(PIN_SWITCH, INPUT_PULLUP);
   setLed(0x00);
 
-  // Inicjalizacja stanu przycisku
   lastRawBtn     = digitalRead(PIN_SWITCH);
   debouncedBtn   = lastRawBtn;
   lastDebounceMs = millis();
   buttonArmed    = (debouncedBtn == HIGH);
 
-  // Inicjalizacja NRF24L01
-  SPI.begin(PIN_NRF_SCK, PIN_NRF_MISO, PIN_NRF_MOSI, -1);
-  if (!radio.begin()) {
-    Serial.println("[INIT] BŁĄD: NRF24L01 nie znaleziony!");
+  xQueueRxCmd = xQueueCreate(16, sizeof(MasterPacket));
+  if (!xQueueRxCmd) {
+    Serial.println("[INIT] BŁĄD: Nie udało się utworzyć kolejki RX!");
+    while (true) { delay(1000); }
+  }
+
+  // --- Inicjalizacja ESP-NOW (odbiornik bez uśpienia = błyskawiczny odbiór) ---
+  WiFi.mode(WIFI_STA);
+  WiFi.disconnect(false, true);
+  WiFi.setTxPower(WIFI_POWER_15dBm);
+  esp_wifi_set_ps(WIFI_PS_NONE);
+  esp_wifi_set_channel(ESPNOW_CHANNEL, WIFI_SECOND_CHAN_NONE);
+
+  if (esp_now_init() != ESP_OK) {
+    Serial.println("[INIT] BŁĄD: Inicjalizacja ESP-NOW nie powiodła się!");
     while (true) {
       setLed(0x01); delay(150);
       setLed(0x00); delay(150);
     }
   }
 
-  radio.setChannel(NRF_CHANNEL);
-  radio.setPALevel(RF24_PA_LOW);           // Bezpieczna moc bez pików prądowych na klonach THT
-  radio.setDataRate(RF24_1MBPS);           // 1 Mbps — obsługiwane w 100% przez wszystkie klony
-  radio.setAutoAck(true);                  // Sprzętowe Enhanced ShockBurst
-  radio.disableDynamicPayloads();
-  radio.setRetries(5, 10);                 // 1500 us × 10 prób sprzętowych
-  radio.setCRCLength(RF24_CRC_16);
-  radio.setPayloadSize(NRF_PAYLOAD_SIZE);  // Stałe 6 B
-  radio.openWritingPipe(ADDR_TO_MASTER);
-  radio.openReadingPipe(1, ADDR_SELF);
-  radio.startListening();
-  delay(50);
+  esp_now_register_recv_cb(onEspNowRecv);
+
+  esp_now_peer_info_t peerInfo = {};
+  memcpy(peerInfo.peer_addr, BROADCAST_MAC, 6);
+  peerInfo.channel = 0;
+  peerInfo.ifidx   = WIFI_IF_STA;
+  peerInfo.encrypt = false;
+  if (esp_now_add_peer(&peerInfo) != ESP_OK) {
+    Serial.println("[INIT] BŁĄD: Nie udało się dodać peera broadcast ESP-NOW!");
+    while (true) { delay(1000); }
+  }
 
   setLed(0x02);
   delay(250);
   setLed(0x00);
-  Serial.printf("[INIT] Slave ID=%d gotowy (chip=%d pVar=%d ch=%d pw=%d rate=%d pa=%d crc=%d ack=1)\n",
-                SLAVE_ID,
-                radio.isChipConnected() ? 1 : 0,
-                radio.isPVariant() ? 1 : 0,
-                radio.getChannel(),
-                radio.getPayloadSize(),
-                (int)radio.getDataRate(),
-                (int)radio.getPALevel(),
-                (int)radio.getCRCLength());
+  Serial.printf("[INIT] Slave ID=%d gotowy (ESP-NOW kanał=%d, MAC=%s)\n",
+                SLAVE_ID, ESPNOW_CHANNEL, WiFi.macAddress().c_str());
 
-  // Krótki test łącza Slave → Master przy starcie (seqId=0 — Master tylko loguje, nie wpływa na grę)
+  // Krótki test łącza Slave → Master przy starcie (seqId=0 — Master tylko loguje)
+  delay(100);
   sendResponse(0, EVT_HIT, 0);
 }
 
@@ -237,26 +253,19 @@ void loop() {
     }
   }
 
-  // ═══ KROK 2: Odbiór pakietów NRF24 (stały rozmiar 6 B + deduplikacja seqId) ═══
-  while (radio.available()) {
-    MasterPacket pkt;
-    radio.read(&pkt, NRF_PAYLOAD_SIZE);
-
-    Serial.printf("[RX RAW] SEQ=%u CMD=%u TARGET=%u COL=0x%02X T=%ums\n",
-                  pkt.seqId, pkt.cmdId, pkt.targetId, pkt.color, pkt.onTime);
-
-    // Ignoruj pakiety dla innych podów (bez przerywania pętli loop!)
+  // ═══ KROK 2: Odbiór komend ESP-NOW z kolejki (deduplikacja po seqId) ═══
+  MasterPacket pkt;
+  while (xQueueReceive(xQueueRxCmd, &pkt, 0) == pdTRUE) {
     if (pkt.targetId != 0 && pkt.targetId != SLAVE_ID) {
       continue;
     }
 
-    // Deduplikacja powtórzonych transmisji Mastera
     if (pkt.seqId != 0 && pkt.seqId == lastCmdSeqId) {
       continue;
     }
     lastCmdSeqId = pkt.seqId;
 
-    Serial.printf("[RX OK] SEQ=%u CMD=%u TARGET=%u COL=0x%02X T=%ums\n",
+    Serial.printf("[ESP-NOW] RX OK SEQ=%u CMD=%u TARGET=%u COL=0x%02X T=%ums\n",
                   pkt.seqId, pkt.cmdId, pkt.targetId, pkt.color, pkt.onTime);
 
     switch (pkt.cmdId) {
@@ -273,7 +282,6 @@ void loop() {
         currentOnTime = pkt.onTime;
         activeSeqId   = pkt.seqId;
         slaveState    = STATE_ACTIVE;
-        // Anti-hold: jeśli przycisk jest trzymany przy zapaleniu, wymagaj puszczenia
         buttonArmed   = (debouncedBtn == HIGH);
         fellToLow     = false;
         break;
@@ -312,4 +320,6 @@ void loop() {
       sendResponse(activeSeqId, EVT_MISS, currentOnTime);
     }
   }
+
+  delay(1);
 }

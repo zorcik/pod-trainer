@@ -1,6 +1,6 @@
-# ⚡ PodTrainer (v2.0)
+# ⚡ PodTrainer (v3.0 — ESP-NOW + BLE)
 
-**Reaktywny system treningowy oparty na podach świetlnych ESP32-C3 + NRF24L01 + aplikacja mobilna Vue 3 / Capacitor.**
+**Reaktywny system treningowy oparty na podach świetlnych ESP32-C3 (wbudowane radio ESP-NOW + BLE) oraz aplikacji mobilnej Vue 3 / Capacitor.**
 
 ---
 
@@ -10,11 +10,11 @@
 ┌──────────────────┐     BLE NUS (v2.0)        ┌──────────────────────┐
 │   📱 Aplikacja   │◄─────────────────────────►│   🟢 Master (ESP32)  │
 │  Vue 3 + TS +    │   Game Schema (16B, LE)   │   ID = 1             │
-│  Capacitor 7     │   Notyfikacje (9B, BE)    │   FreeRTOS + BLE     │
+│  Capacitor 7     │   Notyfikacje (9B, BE)    │   FreeRTOS+BLE+ESPNOW│
 └──────────────────┘                           └──────────┬───────────┘
                                                           │
-                                                   NRF24L01 (2.4 GHz)
-                                                   6B/5B z seqId (dedup)
+                                                ESP-NOW (2.4 GHz, ch 6)
+                                                Broadcast + magic + seqId
                                                           │
                                        ┌──────────────────┼──────────────────┐
                                        ▼                  ▼                  ▼
@@ -25,29 +25,26 @@
 
 ## 🔧 Firmware (Arduino / ESP32-C3)
 
+> Nie wymaga żadnych zewnętrznych bibliotek (bez `RF24` i bez modułów NRF24L01) — korzysta wyłącznie z wbudowanego pakietu ESP32 Arduino Core (`WiFi`, `esp_now`, `BLEDevice`).
+
 | Plik | Opis |
 |------|------|
-| [`arduino/pod_master/pod_master.ino`](arduino/pod_master/pod_master.ino) | Firmware Mastera v2.0 — FreeRTOS, BLE NUS (9B notyfikacje), NRF24 z deduplikacją `seqId`, 6 trybów silnika gry |
-| [`arduino/pod_slave/pod_slave.ino`](arduino/pod_slave/pod_slave.ino) | Firmware Slave'a v2.0 — NRF24 z deduplikacją `seqId`, programowy debouncing 30 ms + anti-hold, nieblokujący PING |
+| [`arduino/pod_master/pod_master.ino`](arduino/pod_master/pod_master.ino) | Firmware Mastera v3.0 — FreeRTOS, BLE NUS (9B notyfikacje), ESP-NOW + współistnienie BLE, 6 trybów silnika gry |
+| [`arduino/pod_slave/pod_slave.ino`](arduino/pod_slave/pod_slave.ino) | Firmware Slave'a v3.0 — ESP-NOW (`WIFI_PS_NONE`), deduplikacja `seqId`, programowy debouncing 30 ms + anti-hold |
 
 > ⚠️ **Przed flashowaniem Slave'a** zmień `#define SLAVE_ID 2` w `arduino/pod_slave/pod_slave.ino` na unikalne ID z zakresu `2–16`.
 
-### 📍 Pinout (PCB v1.1) i gdzie zmienić numery PIN-ów w kodzie
+### 📍 Pinout (PCB v2.0 — bez zewnętrznego NRF24) i gdzie zmienić numery PIN-ów
 
 Wszystkie piny są zdefiniowane makrami `#define PIN_*` w **dwóch plikach** (identyczne mapowanie dla Mastera i Slave'ów):
 
-1. **`arduino/pod_master/pod_master.ino`** → **`SEKCJA 1: DEFINICJE PINÓW` (linie 32–42)**
-2. **`arduino/pod_slave/pod_slave.ino`** → **`SEKCJA 1: DEFINICJE PINÓW` (linie 33–43)**
+1. **`arduino/pod_master/pod_master.ino`** → **`SEKCJA 1: DEFINICJE PINÓW`**
+2. **`arduino/pod_slave/pod_slave.ino`** → **`SEKCJA 1: DEFINICJE PINÓW`**
 
-| Makro | Pin (PCB v1.1) | Funkcja |
+| Makro | Pin (PCB v2.0) | Funkcja |
 |-------|----------------|---------|
-| `PIN_NRF_MISO` | `GPIO3` | SPI MISO → NRF24 |
-| `PIN_NRF_MOSI` | `GPIO4` | SPI MOSI → NRF24 |
-| `PIN_NRF_SCK` | `GPIO1` | SPI SCK → NRF24 |
-| `PIN_NRF_CSN` | `GPIO0` | NRF24 CSN |
-| `PIN_NRF_CE` | `GPIO7` | NRF24 CE |
-| `PIN_LED_R` | `GPIO5` | LED Czerwona (HIGH = ON) |
-| `PIN_LED_G` | `GPIO6` | LED Zielona (HIGH = ON) |
+| `PIN_LED_R` | `GPIO6` | LED Czerwona (HIGH = ON) |
+| `PIN_LED_G` | `GPIO5` | LED Zielona (HIGH = ON) |
 | `PIN_LED_B` | `GPIO10` | LED Niebieska (HIGH = ON) |
 | `PIN_SWITCH` | `GPIO20` | Przycisk (aktywny LOW, programowy debounce 30 ms) |
 
